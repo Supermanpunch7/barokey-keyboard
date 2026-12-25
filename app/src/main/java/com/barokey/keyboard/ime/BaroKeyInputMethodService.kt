@@ -262,9 +262,9 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
         keyboardView?.updateAutoCorrectBadge(next)
         if (!next) {
             cancelPendingCorrection()
-            keyboardView?.showStatus("자동 교정 꺼짐 (✨ 버튼으로 수동 교정)", R.color.kb_key_hint)
+            keyboardView?.showStatus("AUTO 꺼짐 · 길게 눌러 다시 켜기", R.color.kb_key_hint)
         } else {
-            refreshIdleBanner()
+            keyboardView?.showStatus("✨ AUTO 자동 교정 켜짐", R.color.kb_accent)
         }
     }
 
@@ -509,17 +509,17 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
     private fun refreshIdleBanner() {
         val view = keyboardView ?: return
         when {
-            isSensitiveField -> view.showStatus("🔒 비밀번호 입력칸 (AI 교정 자동 중지)", R.color.kb_key_hint)
+            isSensitiveField -> view.showStatus("🔒 비밀번호 입력칸 (교정 중지)", R.color.kb_key_hint)
             Prefs.getApiKey(this).isBlank() -> view.showStatus(
-                "⚙️ 탭하여 Gemini API 키 설정 →",
+                "탭하여 Gemini API 키 설정 →",
                 R.color.kb_warn,
                 clickableToSettings = true
             )
             !Prefs.isAutoCorrectEnabled(this) -> view.showStatus(
-                "수동 모드 · ✨ 버튼으로 교정",
+                "길게 눌러 AUTO 전환",
                 R.color.kb_key_hint
             )
-            else -> view.showStatus("바로키 AI 실시간 교정 대기 중", R.color.kb_key_hint)
+            else -> view.showStatus("AUTO 대기 중 · 길게 눌러 해제", R.color.kb_key_hint)
         }
     }
 

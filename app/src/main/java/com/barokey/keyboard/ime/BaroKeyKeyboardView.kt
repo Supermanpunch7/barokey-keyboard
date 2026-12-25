@@ -17,6 +17,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -54,11 +55,10 @@ class BaroKeyKeyboardView(
     private var shiftState: ShiftState = ShiftState.OFF
     private var enterLabel: String = "↵"
 
-    private val toolbarAutoBtn: TextView
+    private val toolbarCorrectBtn: TextView
     private val toolbarStatusText: TextView
     private val toolbarUndoBtn: TextView
-    private val toolbarFixNowBtn: TextView
-    private val toolbarSettingsBtn: TextView
+    private val toolbarSettingsBtn: ImageView
     private val keysContainer: LinearLayout
 
     private var activeRepeatRunnable: Runnable? = null
@@ -74,21 +74,26 @@ class BaroKeyKeyboardView(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(ContextCompat.getColor(context, R.color.kb_toolbar_bg))
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setPadding(dp(8), dp(6), dp(6), dp(6))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(44)).apply {
                 bottomMargin = dp(4)
             }
         }
 
-        toolbarAutoBtn = TextView(context).apply {
+        toolbarCorrectBtn = TextView(context).apply {
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setPadding(dp(11), dp(5), dp(11), dp(5))
             background = ContextCompat.getDrawable(context, R.drawable.bg_pill_btn)
             setOnClickListener {
                 vibrateLight()
+                listener.onManualCorrectClick()
+            }
+            setOnLongClickListener {
+                vibrateMedium()
                 listener.onToggleAutoCorrect()
+                true
             }
         }
 
@@ -98,7 +103,7 @@ class BaroKeyKeyboardView(
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(8), 0, dp(6), 0)
+            setPadding(dp(10), 0, dp(6), 0)
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
 
@@ -111,7 +116,7 @@ class BaroKeyKeyboardView(
             setPadding(dp(9), dp(5), dp(9), dp(5))
             visibility = View.GONE
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(6)
+                marginEnd = dp(4)
             }
             setOnClickListener {
                 vibrateLight()
@@ -119,39 +124,22 @@ class BaroKeyKeyboardView(
             }
         }
 
-        toolbarFixNowBtn = TextView(context).apply {
-            text = "✨ 교정"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(ContextCompat.getColor(context, R.color.kb_key_text))
-            background = ContextCompat.getDrawable(context, R.drawable.bg_pill_btn)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(6)
-            }
-            setOnClickListener {
-                vibrateLight()
-                listener.onManualCorrectClick()
-            }
-        }
-
-        toolbarSettingsBtn = TextView(context).apply {
-            text = "⚙"
-            textSize = 16f
-            setTextColor(ContextCompat.getColor(context, R.color.kb_key_hint))
-            gravity = Gravity.CENTER
-            background = ContextCompat.getDrawable(context, R.drawable.bg_pill_btn)
-            layoutParams = LayoutParams(dp(34), dp(32))
+        toolbarSettingsBtn = ImageView(context).apply {
+            setImageResource(R.drawable.ic_settings_simple)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = "설정"
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            background = ContextCompat.getDrawable(context, R.drawable.bg_icon_simple)
+            layoutParams = LayoutParams(dp(34), dp(34))
             setOnClickListener {
                 vibrateLight()
                 listener.onOpenSettingsClick()
             }
         }
 
-        toolbar.addView(toolbarAutoBtn)
+        toolbar.addView(toolbarCorrectBtn)
         toolbar.addView(toolbarStatusText)
         toolbar.addView(toolbarUndoBtn)
-        toolbar.addView(toolbarFixNowBtn)
         toolbar.addView(toolbarSettingsBtn)
         addView(toolbar)
 
@@ -182,11 +170,13 @@ class BaroKeyKeyboardView(
 
     fun updateAutoCorrectBadge(enabled: Boolean) {
         if (enabled) {
-            toolbarAutoBtn.text = "✨ 자동"
-            toolbarAutoBtn.setTextColor(ContextCompat.getColor(context, R.color.kb_accent))
+            toolbarCorrectBtn.text = "✨ AUTO"
+            toolbarCorrectBtn.setTextColor(ContextCompat.getColor(context, R.color.kb_accent))
+            toolbarCorrectBtn.background = ContextCompat.getDrawable(context, R.drawable.bg_pill_auto_active)
         } else {
-            toolbarAutoBtn.text = "✨ 꺼짐"
-            toolbarAutoBtn.setTextColor(ContextCompat.getColor(context, R.color.kb_key_hint))
+            toolbarCorrectBtn.text = "✨ 교정"
+            toolbarCorrectBtn.setTextColor(ContextCompat.getColor(context, R.color.kb_key_text))
+            toolbarCorrectBtn.background = ContextCompat.getDrawable(context, R.drawable.bg_pill_btn)
         }
     }
 
