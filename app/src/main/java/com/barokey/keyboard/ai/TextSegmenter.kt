@@ -97,9 +97,112 @@ object TextSegmenter {
         // Re-apply exact leading and trailing whitespace from original
         val leadingWs = original.takeWhile { it == ' ' || it == '\t' }
         val trailingWs = original.takeLastWhile { it == ' ' || it == '\t' }
-        val finalResult = leadingWs + cleaned.trim() + trailingWs
+        var finalResult = leadingWs + cleaned.trim() + trailingWs
+
+        // Safety net: stray standalone jamo (단자음/단모음, e.g. 음성ㅇㄹ, ㅜ)
+        // must never survive correction, even if the model left them in.
+        if (hasStrayJamo(finalResult)) {
+            finalResult = leadingWs + repairStrayJamo(cleaned.trim()) + trailingWs
+        }
 
         return if (finalResult == original) null else finalResult
+    }
+
+    private val CHOSEONG = charArrayOf(
+        'ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ',
+        'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'
+    )
+    private val JUNGSEONG = charArrayOf(
+        'ㅏ', 'ㅐ', 'ㅑ', 'ㅒ', 'ㅓ', 'ㅔ', 'ㅕ', 'ㅖ', 'ㅗ', 'ㅘ', 'ㅙ',
+        'ㅚ', 'ㅛ', 'ㅜ', 'ㅝ', 'ㅞ', 'ㅟ', 'ㅠ', 'ㅡ', 'ㅢ', 'ㅣ'
+    )
+    private val JONGSEONG = charArrayOf(
+        '\u0000', 'ㄱ', 'ㄲ', 'ㄳ', 'ㄴ', 'ㄵ', 'ㄶ', 'ㄷ', 'ㄹ', 'ㄺ', 'ㄻ', 'ㄼ', 'ㄽ', 'ㄾ',
+        'ㄿ', 'ㅀ', 'ㅁ', 'ㅂ', 'ㅄ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'
+    )
+
+    // Consonant-only fragments of common particles (vowel dropped while typing)
+    private val JAMO_FRAGMENT_MAP = mapOf(
+        "ㅇㄹ" to "을"
+    )
+
+    private fun isJamo(c: Char): Boolean = c in 'ㄱ'..'ㅣ'
+
+    private fun isEmoticonRun(run: String): Boolean =
+        run.length >= 2 && run.all { it == run[0] } && run[0] in "ㅋㅎㅠㅜ"
+
+    /** True if [text] contains standalone jamo that is not an emoticon run (ㅋㅋ, ㅠㅠ…). */
+    fun hasStrayJamo(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            if (isJamo(text[i])) {
+                var j = i
+                while (j < text.length && isJamo(text[j])) j++
+                if (!isEmoticonRun(text.substring(i, j))) return true
+                i = j
+            } else {
+                i++
+            }
+        }
+        return false
+    }
+
+    /**
+     * Local fallback that removes/recombines stray standalone jamo:
+     * composable sequences become syllables (ㅇㅡㄹ → 을), known particle
+     * fragments are restored (ㅇㄹ → 을), a lone ㅜ/ㅠ becomes ㅠㅠ, and any
+     * other leftover single consonant/vowel is dropped so it never shows.
+     * Intentional emoticon runs (ㅋㅋㅋ, ㅎㅎ, ㅠㅠ, ㅜㅜ) are kept.
+     */
+    fun repairStrayJamo(text: String): String {
+        val sb = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            if (!isJamo(text[i])) {
+                sb.append(text[i])
+                i++
+                continue
+            }
+            var j = i
+            while (j < text.length && isJamo(text[j])) j++
+            sb.append(repairJamoRun(text.substring(i, j)))
+            i = j
+        }
+        // Dropping a stray jamo can leave double spaces behind
+        return sb.toString().replace(Regex(" {2,}"), " ").trim()
+    }
+
+    private fun repairJamoRun(run: String): String {
+        if (isEmoticonRun(run)) return run
+        JAMO_FRAGMENT_MAP[run]?.let { return it }
+
+        val sb = StringBuilder()
+        var i = 0
+        while (i < run.length) {
+            val choIdx = CHOSEONG.indexOf(run[i])
+            val jungIdx = if (i + 1 < run.length) JUNGSEONG.indexOf(run[i + 1]) else -1
+            if (choIdx >= 0 && jungIdx >= 0) {
+                var jongIdx = 0
+                var consumed = 2
+                if (i + 2 < run.length) {
+                    val candJong = JONGSEONG.indexOf(run[i + 2])
+                    val afterIsVowel = i + 3 < run.length && JUNGSEONG.indexOf(run[i + 3]) >= 0
+                    if (candJong > 0 && !afterIsVowel) {
+                        jongIdx = candJong
+                        consumed = 3
+                    }
+                }
+                sb.append((0xAC00 + (choIdx * 21 + jungIdx) * 28 + jongIdx).toChar())
+                i += consumed
+            } else if (run[i] == 'ㅜ' || run[i] == 'ㅠ') {
+                sb.append("ㅠㅠ")
+                i++
+            } else {
+                // Leftover single consonant/vowel: drop it so it never shows
+                i++
+            }
+        }
+        return sb.toString()
     }
 
     data class ReplacementPlan(
