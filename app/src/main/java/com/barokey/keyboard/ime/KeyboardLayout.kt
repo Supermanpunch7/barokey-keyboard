@@ -133,14 +133,14 @@ object KeyboardLayouts {
         listOf(
             KeySpec("1/2", weight = 1.45f, action = KeyAction.MODE_SYMBOLS_PAGE),
             KeySpec("!"), KeySpec("@"), KeySpec("#"), KeySpec("~"),
-            KeySpec("%"), KeySpec("^"), KeySpec("&"), KeySpec("*"),
+            KeySpec("%"), KeySpec("^"), KeySpec("&"), KeySpec("?"),
             KeySpec("⌫", weight = 1.45f, action = KeyAction.BACKSPACE)
         ),
         listOf(
             KeySpec("가/A", weight = 1.4f, action = KeyAction.MODE_SYMBOLS),
             KeySpec("("), KeySpec(")"),
             KeySpec("Space", " ", weight = 3.5f, action = KeyAction.SPACE),
-            KeySpec("?"), KeySpec("."),
+            KeySpec("*"), KeySpec("."),
             KeySpec("↵", weight = 1.6f, action = KeyAction.ENTER)
         )
     )
