@@ -413,18 +413,15 @@ class BaroKeyKeyboardView(
         val keyMarginH = dp(2)
         val rowMarginV = dp(3)
 
-        rows.forEachIndexed { rowIdx, rowKeys ->
+        rows.forEach { rowKeys ->
             val rowLayout = LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER
                 layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(rowHeightDp)).apply {
                     topMargin = rowMarginV
                     bottomMargin = rowMarginV
-                    // Slightly indent 9-key middle row (Korean/English) like Samsung/Gboard
-                    if (rowIdx == 1 && rowKeys.size == 9) {
-                        marginStart = dp(16)
-                        marginEnd = dp(16)
-                    }
+                    // No side indent: every row (including the 9-key middle row)
+                    // stretches full width, keys widen to fill it.
                 }
             }
 
