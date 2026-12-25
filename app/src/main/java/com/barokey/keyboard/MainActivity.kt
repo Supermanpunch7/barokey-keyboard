@@ -1,6 +1,8 @@
 package com.barokey.keyboard
 
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -101,6 +103,10 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         }
 
+        findViewById<Button>(R.id.btnBackToKeyboard).setOnClickListener {
+            finish()
+        }
+
         btnTestApi.setOnClickListener {
             val key = etApiKey.text.toString().trim()
             if (key.isEmpty()) {
@@ -121,7 +127,7 @@ class MainActivity : AppCompatActivity() {
                 tvApiTestResult.setTextColor(
                     ContextCompat.getColor(
                         this@MainActivity,
-                        if (ok) R.color.kb_success else R.color.kb_error
+                        if (ok) R.color.app_text_primary else R.color.kb_error
                     )
                 )
                 tvApiTestResult.text = resultText
@@ -129,9 +135,36 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun blueRadioTint(): ColorStateList {
+        val blue = ContextCompat.getColor(this, R.color.kb_accent)
+        val gray = ContextCompat.getColor(this, R.color.kb_key_hint)
+        return ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf(-android.R.attr.state_checked)
+            ),
+            intArrayOf(blue, gray)
+        )
+    }
+
+    private fun applyBlueSwitchTint(sw: SwitchCompat) {
+        val blue = ContextCompat.getColor(this, R.color.kb_accent)
+        val blueTrack = Color.argb(120, Color.red(blue), Color.green(blue), Color.blue(blue))
+        val offThumb = Color.parseColor("#CBD5E1")
+        val offTrack = Color.parseColor("#334155")
+        val states = arrayOf(
+            intArrayOf(android.R.attr.state_checked),
+            intArrayOf(-android.R.attr.state_checked)
+        )
+        sw.thumbTintList = ColorStateList(states, intArrayOf(blue, offThumb))
+        sw.trackTintList = ColorStateList(states, intArrayOf(blueTrack, offTrack))
+    }
+
     private fun setupPreferencesUi() {
         etApiKey.setText(Prefs.getApiKey(this))
+        val radioTint = blueRadioTint()
 
+        applyBlueSwitchTint(swAutoCorrect)
         swAutoCorrect.isChecked = Prefs.isAutoCorrectEnabled(this)
         swAutoCorrect.setOnCheckedChangeListener { _, isChecked ->
             Prefs.setAutoCorrectEnabled(this, isChecked)
@@ -144,6 +177,7 @@ class MainActivity : AppCompatActivity() {
                 id = View.generateViewId()
                 text = opt.label
                 tag = opt.id
+                buttonTintList = radioTint
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.app_text_primary))
                 textSize = 13.5f
                 isChecked = (opt.id == savedModel) || (idx == 0 && Prefs.MODEL_OPTIONS.none { it.id == savedModel })
@@ -163,6 +197,7 @@ class MainActivity : AppCompatActivity() {
                 id = View.generateViewId()
                 text = mode.label
                 tag = mode
+                buttonTintList = radioTint
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.app_text_primary))
                 textSize = 13.5f
                 isChecked = (mode == savedTrigger)
@@ -200,6 +235,7 @@ class MainActivity : AppCompatActivity() {
                 id = View.generateViewId()
                 text = style.label
                 tag = style
+                buttonTintList = radioTint
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.app_text_primary))
                 textSize = 13.5f
                 isChecked = (style == savedStyle)
@@ -212,11 +248,13 @@ class MainActivity : AppCompatActivity() {
             Prefs.setCorrectionStyle(this, style)
         }
 
+        applyBlueSwitchTint(swHaptic)
         swHaptic.isChecked = Prefs.isHapticEnabled(this)
         swHaptic.setOnCheckedChangeListener { _, isChecked ->
             Prefs.setHapticEnabled(this, isChecked)
         }
 
+        applyBlueSwitchTint(swLargeHeight)
         swLargeHeight.isChecked = Prefs.isLargeHeight(this)
         swLargeHeight.setOnCheckedChangeListener { _, isChecked ->
             Prefs.setLargeHeight(this, isChecked)
@@ -237,7 +275,7 @@ class MainActivity : AppCompatActivity() {
         when {
             isEnabled && isSelected -> {
                 tvSetupStatus.text = "✓ 바로키 AI 키보드가 활성화되고 기본 키보드로 선택되었습니다!"
-                tvSetupStatus.setTextColor(ContextCompat.getColor(this, R.color.kb_success))
+                tvSetupStatus.setTextColor(ContextCompat.getColor(this, R.color.app_text_primary))
                 btnEnableIme.text = "① 활성화 완료 ✓"
                 btnSelectIme.text = "② 선택 완료 ✓"
             }

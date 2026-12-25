@@ -10,10 +10,10 @@
     <color name="kb_key_enter_pressed">#2563EB</color>
     <color name="kb_key_text">#F3F5F8</color>
     <color name="kb_key_hint">#8A93A5</color>
-    <color name="kb_accent">#60A5FA</color>
-    <color name="kb_accent_active">#3B82F6</color>
-    <color name="kb_ai_glow">#8B5CF6</color>
-    <color name="kb_success">#34D399</color>
+    <color name="kb_accent">#3B82F6</color>
+    <color name="kb_accent_active">#2563EB</color>
+    <color name="kb_ai_glow">#3B82F6</color>
+    <color name="kb_success">#F3F5F8</color>
     <color name="kb_warn">#FBBF24</color>
     <color name="kb_error">#F87171</color>
 
