@@ -3,6 +3,17 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val propVersionCode = (project.findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 5
+val propVersionName = (project.findProperty("VERSION_NAME") as String?)?.takeIf { it.isNotBlank() } ?: "1.4.0"
+
+val ciKeystorePath = System.getenv("BAROKEY_KEYSTORE_PATH")
+val localDebugKeystore = file("${System.getProperty("user.home")}/.android/debug.keystore")
+val resolvedKeystoreFile = when {
+    !ciKeystorePath.isNullOrBlank() && file(ciKeystorePath).exists() -> file(ciKeystorePath)
+    localDebugKeystore.exists() -> localDebugKeystore
+    else -> null
+}
+
 android {
     namespace = "com.barokey.keyboard"
     compileSdk = 35
@@ -11,15 +22,38 @@ android {
         applicationId = "com.barokey.keyboard"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3.0"
+        versionCode = propVersionCode
+        versionName = propVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
+    signingConfigs {
+        create("barokey") {
+            if (resolvedKeystoreFile != null) {
+                storeFile = resolvedKeystoreFile
+                storePassword = System.getenv("BAROKEY_STORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("BAROKEY_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("BAROKEY_KEY_PASSWORD") ?: "android"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (resolvedKeystoreFile != null) {
+                signingConfig = signingConfigs.getByName("barokey")
+            }
+        }
         release {
             isMinifyEnabled = false
+            if (resolvedKeystoreFile != null) {
+                signingConfig = signingConfigs.getByName("barokey")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

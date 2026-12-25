@@ -15,6 +15,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -26,11 +27,15 @@ import com.barokey.keyboard.ai.GeminiCorrector
 import com.barokey.keyboard.data.CorrectionStyle
 import com.barokey.keyboard.data.Prefs
 import com.barokey.keyboard.data.TriggerMode
+import com.barokey.keyboard.update.AppUpdateInfo
+import com.barokey.keyboard.update.UpdateCheckResult
+import com.barokey.keyboard.update.UpdateChecker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
@@ -38,6 +43,13 @@ class MainActivity : AppCompatActivity() {
     private val corrector = GeminiCorrector()
 
     private lateinit var mainScrollView: ScrollView
+    private lateinit var tvAppVersion: TextView
+    private lateinit var tvCheckUpdate: TextView
+    private lateinit var cardUpdate: LinearLayout
+    private lateinit var tvUpdateTitle: TextView
+    private lateinit var tvUpdateNotes: TextView
+    private lateinit var pbUpdateDownload: ProgressBar
+    private lateinit var btnInstallUpdate: Button
     private lateinit var cardBookmarks: LinearLayout
     private lateinit var etNewBookmark: EditText
     private lateinit var btnAddBookmark: Button
@@ -57,11 +69,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swHaptic: SwitchCompat
     private lateinit var swLargeHeight: SwitchCompat
 
+    private var availableUpdate: AppUpdateInfo? = null
+    private var downloadedApkFile: File? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         mainScrollView = findViewById(R.id.mainScrollView)
+        tvAppVersion = findViewById(R.id.tvAppVersion)
+        tvCheckUpdate = findViewById(R.id.tvCheckUpdate)
+        cardUpdate = findViewById(R.id.cardUpdate)
+        tvUpdateTitle = findViewById(R.id.tvUpdateTitle)
+        tvUpdateNotes = findViewById(R.id.tvUpdateNotes)
+        pbUpdateDownload = findViewById(R.id.pbUpdateDownload)
+        btnInstallUpdate = findViewById(R.id.btnInstallUpdate)
         cardBookmarks = findViewById(R.id.cardBookmarks)
         etNewBookmark = findViewById(R.id.etNewBookmark)
         btnAddBookmark = findViewById(R.id.btnAddBookmark)
@@ -81,10 +103,14 @@ class MainActivity : AppCompatActivity() {
         swHaptic = findViewById(R.id.swHaptic)
         swLargeHeight = findViewById(R.id.swLargeHeight)
 
+        tvAppVersion.text = "v${BuildConfig.VERSION_NAME}"
+
         setupButtons()
+        setupUpdater()
         setupBookmarkManager()
         setupPreferencesUi()
         handleIntentFocus(intent)
+        checkForUpdates(userInitiated = false)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -97,6 +123,106 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshImeStatus()
         renderBookmarkList()
+    }
+
+    private fun setupUpdater() {
+        tvCheckUpdate.setOnClickListener {
+            checkForUpdates(userInitiated = true)
+        }
+
+        btnInstallUpdate.setOnClickListener {
+            val existingFile = downloadedApkFile
+            if (existingFile != null && existingFile.exists()) {
+                UpdateChecker.launchInstaller(this, existingFile)
+                return@setOnClickListener
+            }
+
+            val info = availableUpdate ?: return@setOnClickListener
+            btnInstallUpdate.isEnabled = false
+            btnInstallUpdate.text = "다운로드 준비 중..."
+            pbUpdateDownload.visibility = View.VISIBLE
+            pbUpdateDownload.progress = 0
+
+            uiScope.launch {
+                val res = UpdateChecker.downloadApk(this@MainActivity, info.apkUrl) { pct ->
+                    pbUpdateDownload.progress = pct
+                    btnInstallUpdate.text = "다운로드 중... ${pct}%"
+                }
+                btnInstallUpdate.isEnabled = true
+                res.onSuccess { apkFile ->
+                    downloadedApkFile = apkFile
+                    btnInstallUpdate.text = "지금 업데이트 설치"
+                    UpdateChecker.launchInstaller(this@MainActivity, apkFile)
+                }.onFailure { err ->
+                    pbUpdateDownload.visibility = View.GONE
+                    btnInstallUpdate.text = "다시 시도"
+                    Toast.makeText(
+                        this@MainActivity,
+                        "업데이트 다운로드 실패: ${err.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun checkForUpdates(userInitiated: Boolean) {
+        if (userInitiated) {
+            tvCheckUpdate.text = "확인 중..."
+            tvCheckUpdate.isEnabled = false
+        }
+
+        uiScope.launch {
+            Prefs.setLastUpdateCheckMs(this@MainActivity, System.currentTimeMillis())
+            val result = UpdateChecker.checkForUpdate(BuildConfig.VERSION_CODE)
+            if (userInitiated) {
+                tvCheckUpdate.text = "업데이트 확인"
+                tvCheckUpdate.isEnabled = true
+            }
+
+            when (result) {
+                is UpdateCheckResult.Available -> {
+                    availableUpdate = result.info
+                    downloadedApkFile = null
+                    Prefs.setCachedLatestVersion(
+                        this@MainActivity,
+                        result.info.versionCode,
+                        result.info.versionName
+                    )
+                    cardUpdate.visibility = View.VISIBLE
+                    tvUpdateTitle.text = "새 버전 v${result.info.versionName} 업데이트 가능"
+                    tvUpdateNotes.text = result.info.notes.ifBlank {
+                        "GitHub에 새 버전이 자동 배포되었습니다. 기존 설정과 API 키는 그대로 유지됩니다."
+                    }
+                    pbUpdateDownload.visibility = View.GONE
+                    btnInstallUpdate.text = "지금 업데이트 설치"
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    Prefs.setCachedLatestVersion(
+                        this@MainActivity,
+                        BuildConfig.VERSION_CODE,
+                        BuildConfig.VERSION_NAME
+                    )
+                    cardUpdate.visibility = View.GONE
+                    if (userInitiated) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "현재 최신 버전(v${BuildConfig.VERSION_NAME})을 사용 중입니다 ✓",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    if (userInitiated) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            result.message,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        }
     }
 
     private fun handleIntentFocus(intent: Intent?) {

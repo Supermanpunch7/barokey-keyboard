@@ -8,6 +8,7 @@ import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import com.barokey.keyboard.BuildConfig
 import com.barokey.keyboard.MainActivity
 import com.barokey.keyboard.R
 import com.barokey.keyboard.ai.CorrectionResult
@@ -15,6 +16,8 @@ import com.barokey.keyboard.ai.GeminiCorrector
 import com.barokey.keyboard.ai.TextSegmenter
 import com.barokey.keyboard.data.Prefs
 import com.barokey.keyboard.data.TriggerMode
+import com.barokey.keyboard.update.UpdateCheckResult
+import com.barokey.keyboard.update.UpdateChecker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,6 +83,7 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
         keyboardView?.updateAutoCorrectBadge(Prefs.isAutoCorrectEnabled(this))
         syncUiState(resolveEnterLabel(info))
         refreshIdleBanner()
+        maybeCheckForUpdatesInBackground()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -555,6 +559,8 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
 
     private fun refreshIdleBanner() {
         val view = keyboardView ?: return
+        val cachedLatestCode = Prefs.getCachedLatestVersionCode(this)
+        val cachedLatestName = Prefs.getCachedLatestVersionName(this)
         when {
             isSensitiveField -> view.showStatus("🔒 비밀번호 입력칸 (교정 중지)", R.color.kb_key_hint)
             Prefs.getApiKey(this).isBlank() -> view.showStatus(
@@ -562,11 +568,37 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
                 R.color.kb_warn,
                 clickableToSettings = true
             )
+            cachedLatestCode > BuildConfig.VERSION_CODE && cachedLatestName.isNotEmpty() -> view.showStatus(
+                "⬆ 새 버전 v$cachedLatestName 업데이트 →",
+                R.color.kb_accent,
+                clickableToSettings = true
+            )
             !Prefs.isAutoCorrectEnabled(this) -> view.showStatus(
                 "길게 눌러 AUTO 전환",
                 R.color.kb_key_hint
             )
             else -> view.showStatus("AUTO 대기 중 · 길게 눌러 해제", R.color.kb_key_hint)
+        }
+    }
+
+    private fun maybeCheckForUpdatesInBackground() {
+        val now = System.currentTimeMillis()
+        val lastCheck = Prefs.getLastUpdateCheckMs(this)
+        // Check at most once per hour from the keyboard
+        if (now - lastCheck < 60 * 60 * 1000L) return
+        Prefs.setLastUpdateCheckMs(this, now)
+
+        serviceScope.launch {
+            when (val res = UpdateChecker.checkForUpdate(BuildConfig.VERSION_CODE)) {
+                is UpdateCheckResult.Available -> {
+                    Prefs.setCachedLatestVersion(this@BaroKeyInputMethodService, res.info.versionCode, res.info.versionName)
+                    refreshIdleBanner()
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    Prefs.setCachedLatestVersion(this@BaroKeyInputMethodService, BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
+                }
+                is UpdateCheckResult.Error -> Unit
+            }
         }
     }
 

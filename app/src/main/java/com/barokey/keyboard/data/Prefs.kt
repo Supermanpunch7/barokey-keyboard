@@ -137,4 +137,28 @@ object Prefs {
         val updated = BookmarkCodec.removeAt(getBookmarks(context), index)
         prefs(context).edit().putString(KEY_BOOKMARKS, BookmarkCodec.encode(updated)).apply()
     }
+
+    private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+    private const val KEY_LATEST_VERSION_CODE = "latest_version_code"
+    private const val KEY_LATEST_VERSION_NAME = "latest_version_name"
+
+    fun getLastUpdateCheckMs(context: Context): Long =
+        prefs(context).getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+
+    fun setLastUpdateCheckMs(context: Context, ms: Long) {
+        prefs(context).edit().putLong(KEY_LAST_UPDATE_CHECK_MS, ms).apply()
+    }
+
+    fun getCachedLatestVersionCode(context: Context): Int =
+        prefs(context).getInt(KEY_LATEST_VERSION_CODE, 0)
+
+    fun getCachedLatestVersionName(context: Context): String =
+        prefs(context).getString(KEY_LATEST_VERSION_NAME, "").orEmpty()
+
+    fun setCachedLatestVersion(context: Context, versionCode: Int, versionName: String) {
+        prefs(context).edit()
+            .putInt(KEY_LATEST_VERSION_CODE, versionCode)
+            .putString(KEY_LATEST_VERSION_NAME, versionName)
+            .apply()
+    }
 }
