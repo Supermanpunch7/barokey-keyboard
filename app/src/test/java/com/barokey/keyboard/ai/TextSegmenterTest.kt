@@ -42,6 +42,32 @@ class TextSegmenterTest {
     }
 
     @Test
+    fun testStrayJamoNeverSurvivesCorrection() {
+        // Model left stray consonants/vowel in -> local safety net repairs them
+        assertEquals(
+            "또 음성을 못불러와 ㅠㅠ 수정해",
+            TextSegmenter.sanitizeCorrection(
+                "또 음성ㅇㄹ 못불러와 ㅜ 수정해",
+                "또 음성ㅇㄹ 못불러와 ㅜ 수정해"
+            )
+        )
+        // Composable jamo sequence becomes a syllable
+        assertEquals("음성을", TextSegmenter.repairStrayJamo("음성ㅇㅡㄹ"))
+        assertEquals("가나다", TextSegmenter.repairStrayJamo("ㄱㅏ나다"))
+        // Lone vowel/consonant dropped, no double space left behind
+        assertEquals("안녕 하세요", TextSegmenter.repairStrayJamo("안녕 ㅏ 하세요"))
+        assertEquals("수정해", TextSegmenter.repairStrayJamo("수정해 ㄱ"))
+        // Intentional emoticon runs are kept
+        assertEquals("ㅋㅋㅋ", TextSegmenter.repairStrayJamo("ㅋㅋㅋ"))
+        assertEquals("슬퍼 ㅠㅠ", TextSegmenter.repairStrayJamo("슬퍼 ㅠㅠ"))
+        // Detection
+        assertEquals(true, TextSegmenter.hasStrayJamo("음성ㅇㄹ"))
+        assertEquals(true, TextSegmenter.hasStrayJamo("못불러와 ㅜ"))
+        assertEquals(false, TextSegmenter.hasStrayJamo("음성을 못 불러와 ㅠㅠ"))
+        assertEquals(false, TextSegmenter.hasStrayJamo("ㅋㅋㅋ 웃겨"))
+    }
+
+    @Test
     fun testComputeSafeReplacementExactAndAsyncTail() {
         val target = "이상태에서 키보드쓰면 "
         val corrected = "이 상태에서 키보드 쓰면 "
