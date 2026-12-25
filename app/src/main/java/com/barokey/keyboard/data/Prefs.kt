@@ -119,4 +119,22 @@ object Prefs {
     fun setLargeHeight(context: Context, large: Boolean) {
         prefs(context).edit().putBoolean(KEY_HEIGHT_LARGE, large).apply()
     }
+
+    private const val KEY_BOOKMARKS = "saved_bookmarks_json"
+
+    fun getBookmarks(context: Context): List<String> =
+        BookmarkCodec.decode(prefs(context).getString(KEY_BOOKMARKS, null))
+
+    fun addBookmark(context: Context, text: String): Boolean {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return false
+        val updated = BookmarkCodec.addFront(getBookmarks(context), cleaned)
+        prefs(context).edit().putString(KEY_BOOKMARKS, BookmarkCodec.encode(updated)).apply()
+        return true
+    }
+
+    fun removeBookmark(context: Context, index: Int) {
+        val updated = BookmarkCodec.removeAt(getBookmarks(context), index)
+        prefs(context).edit().putString(KEY_BOOKMARKS, BookmarkCodec.encode(updated)).apply()
+    }
 }

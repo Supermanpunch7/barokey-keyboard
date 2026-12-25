@@ -6,12 +6,16 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -33,6 +37,11 @@ class MainActivity : AppCompatActivity() {
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val corrector = GeminiCorrector()
 
+    private lateinit var mainScrollView: ScrollView
+    private lateinit var cardBookmarks: LinearLayout
+    private lateinit var etNewBookmark: EditText
+    private lateinit var btnAddBookmark: Button
+    private lateinit var llBookmarkList: LinearLayout
     private lateinit var tvSetupStatus: TextView
     private lateinit var btnEnableIme: Button
     private lateinit var btnSelectIme: Button
@@ -52,6 +61,11 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        mainScrollView = findViewById(R.id.mainScrollView)
+        cardBookmarks = findViewById(R.id.cardBookmarks)
+        etNewBookmark = findViewById(R.id.etNewBookmark)
+        btnAddBookmark = findViewById(R.id.btnAddBookmark)
+        llBookmarkList = findViewById(R.id.llBookmarkList)
         tvSetupStatus = findViewById(R.id.tvSetupStatus)
         btnEnableIme = findViewById(R.id.btnEnableIme)
         btnSelectIme = findViewById(R.id.btnSelectIme)
@@ -68,12 +82,109 @@ class MainActivity : AppCompatActivity() {
         swLargeHeight = findViewById(R.id.swLargeHeight)
 
         setupButtons()
+        setupBookmarkManager()
         setupPreferencesUi()
+        handleIntentFocus(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntentFocus(intent)
     }
 
     override fun onResume() {
         super.onResume()
         refreshImeStatus()
+        renderBookmarkList()
+    }
+
+    private fun handleIntentFocus(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_FOCUS_BOOKMARKS, false) == true) {
+            mainScrollView.post {
+                mainScrollView.smoothScrollTo(0, cardBookmarks.top)
+                etNewBookmark.requestFocus()
+            }
+        }
+    }
+
+    private fun setupBookmarkManager() {
+        btnAddBookmark.setOnClickListener {
+            val text = etNewBookmark.text.toString().trim()
+            if (text.isEmpty()) {
+                Toast.makeText(this, "추가할 북마크 문구를 입력해주세요", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (Prefs.addBookmark(this, text)) {
+                etNewBookmark.setText("")
+                renderBookmarkList()
+                Toast.makeText(this, "북마크 문구가 저장되었습니다 ✓", Toast.LENGTH_SHORT).show()
+            }
+        }
+        renderBookmarkList()
+    }
+
+    private fun renderBookmarkList() {
+        llBookmarkList.removeAllViews()
+        val items = Prefs.getBookmarks(this)
+        if (items.isEmpty()) {
+            val empty = TextView(this).apply {
+                text = "아직 등록된 북마크 문구가 없습니다."
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.kb_key_hint))
+                textSize = 13f
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+            }
+            llBookmarkList.addView(empty)
+            return
+        }
+
+        items.forEachIndexed { idx, phrase ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_input)
+                setPadding(dp(12), dp(9), dp(8), dp(9))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(8)
+                }
+            }
+
+            val textTv = TextView(this).apply {
+                text = phrase
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.app_text_primary))
+                textSize = 13.5f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val delBtn = TextView(this).apply {
+                text = "삭제"
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.kb_error))
+                textSize = 12.5f
+                setPadding(dp(10), dp(4), dp(6), dp(4))
+                setOnClickListener {
+                    Prefs.removeBookmark(this@MainActivity, idx)
+                    renderBookmarkList()
+                }
+            }
+
+            row.addView(textTv)
+            row.addView(delBtn)
+            llBookmarkList.addView(row)
+        }
+    }
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
+
+    companion object {
+        const val EXTRA_FOCUS_BOOKMARKS = "focus_bookmarks"
     }
 
     override fun onDestroy() {

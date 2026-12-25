@@ -19,6 +19,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.barokey.keyboard.R
@@ -37,6 +38,9 @@ interface KeyboardListener {
     fun onManualCorrectClick()
     fun onUndoClick()
     fun onOpenSettingsClick()
+    fun onBookmarkInsert(text: String)
+    fun onSaveCurrentTextAsBookmark(): Boolean
+    fun onOpenBookmarkManagerClick()
 }
 
 enum class ShiftState {
@@ -54,12 +58,17 @@ class BaroKeyKeyboardView(
     private var currentMode: KeyboardMode = KeyboardMode.KOREAN
     private var shiftState: ShiftState = ShiftState.OFF
     private var enterLabel: String = "↵"
+    private var isBookmarksOpen: Boolean = false
 
     private val toolbarCorrectBtn: TextView
     private val toolbarStatusText: TextView
     private val toolbarUndoBtn: TextView
+    private val toolbarBookmarkBtn: ImageView
     private val toolbarSettingsBtn: ImageView
     private val keysContainer: LinearLayout
+    private val bookmarksContainer: LinearLayout
+    private val bookmarkListContainer: LinearLayout
+    private val bookmarkCountBadge: TextView
 
     private var activeRepeatRunnable: Runnable? = null
     private var activeLongPressRunnable: Runnable? = null
@@ -124,6 +133,21 @@ class BaroKeyKeyboardView(
             }
         }
 
+        toolbarBookmarkBtn = ImageView(context).apply {
+            setImageResource(R.drawable.ic_bookmark_simple)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = "북마크"
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            background = ContextCompat.getDrawable(context, R.drawable.bg_icon_simple)
+            layoutParams = LayoutParams(dp(34), dp(34)).apply {
+                marginEnd = dp(2)
+            }
+            setOnClickListener {
+                vibrateLight()
+                setBookmarksVisible(!isBookmarksOpen)
+            }
+        }
+
         toolbarSettingsBtn = ImageView(context).apply {
             setImageResource(R.drawable.ic_settings_simple)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -140,6 +164,7 @@ class BaroKeyKeyboardView(
         toolbar.addView(toolbarCorrectBtn)
         toolbar.addView(toolbarStatusText)
         toolbar.addView(toolbarUndoBtn)
+        toolbar.addView(toolbarBookmarkBtn)
         toolbar.addView(toolbarSettingsBtn)
         addView(toolbar)
 
@@ -150,8 +175,188 @@ class BaroKeyKeyboardView(
         }
         addView(keysContainer)
 
+        // --- Bookmarks Panel Container (replaces keysContainer cleanly with same height) ---
+        bookmarksContainer = LinearLayout(context).apply {
+            orientation = VERTICAL
+            visibility = View.GONE
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, computePanelHeightPx())
+        }
+
+        val bookmarkHeader = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(2), dp(4), dp(8))
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        }
+
+        val bookmarkTitle = TextView(context).apply {
+            text = "북마크 문구"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(context, R.color.kb_key_text))
+        }
+
+        bookmarkCountBadge = TextView(context).apply {
+            textSize = 11.5f
+            setTextColor(ContextCompat.getColor(context, R.color.kb_key_hint))
+            setPadding(dp(6), 0, 0, 0)
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val saveCurrentBtn = TextView(context).apply {
+            text = "+ 현재글"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(context, R.color.kb_accent))
+            background = ContextCompat.getDrawable(context, R.drawable.bg_pill_btn)
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener {
+                vibrateLight()
+                if (listener.onSaveCurrentTextAsBookmark()) {
+                    renderBookmarks()
+                }
+            }
+        }
+
+        val editBookmarksBtn = TextView(context).apply {
+            text = "추가/편집"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(context, R.color.kb_key_text))
+            background = ContextCompat.getDrawable(context, R.drawable.bg_pill_btn)
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener {
+                vibrateLight()
+                listener.onOpenBookmarkManagerClick()
+            }
+        }
+
+        val closeBookmarksBtn = TextView(context).apply {
+            text = "키보드"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(context, R.color.kb_key_hint))
+            background = ContextCompat.getDrawable(context, R.drawable.bg_pill_btn)
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            setOnClickListener {
+                vibrateLight()
+                setBookmarksVisible(false)
+            }
+        }
+
+        bookmarkHeader.addView(bookmarkTitle)
+        bookmarkHeader.addView(bookmarkCountBadge)
+        bookmarkHeader.addView(saveCurrentBtn)
+        bookmarkHeader.addView(editBookmarksBtn)
+        bookmarkHeader.addView(closeBookmarksBtn)
+        bookmarksContainer.addView(bookmarkHeader)
+
+        val scrollView = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = true
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        bookmarkListContainer = LinearLayout(context).apply {
+            orientation = VERTICAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        }
+        scrollView.addView(bookmarkListContainer)
+        bookmarksContainer.addView(scrollView)
+        addView(bookmarksContainer)
+
         renderKeys()
         updateAutoCorrectBadge(Prefs.isAutoCorrectEnabled(context))
+    }
+
+    private fun computePanelHeightPx(): Int {
+        val rowHeightDp = if (Prefs.isLargeHeight(context)) 56 else 50
+        return dp((rowHeightDp + 6) * 4)
+    }
+
+    fun setBookmarksVisible(visible: Boolean) {
+        isBookmarksOpen = visible
+        toolbarBookmarkBtn.setImageResource(
+            if (visible) R.drawable.ic_bookmark_active else R.drawable.ic_bookmark_simple
+        )
+        if (visible) {
+            bookmarksContainer.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, computePanelHeightPx())
+            renderBookmarks()
+            keysContainer.visibility = View.GONE
+            bookmarksContainer.visibility = View.VISIBLE
+        } else {
+            bookmarksContainer.visibility = View.GONE
+            keysContainer.visibility = View.VISIBLE
+        }
+    }
+
+    fun renderBookmarks() {
+        bookmarkListContainer.removeAllViews()
+        val items = Prefs.getBookmarks(context)
+        bookmarkCountBadge.text = if (items.isNotEmpty()) "${items.size}" else ""
+
+        if (items.isEmpty()) {
+            val emptyBox = LinearLayout(context).apply {
+                orientation = VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(16), dp(26), dp(16), dp(16))
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            }
+
+            val emptyMsg = TextView(context).apply {
+                text = "저장된 북마크 문구가 없습니다.\n자주 쓰는 문구를 등록해 탭 한 번으로 입력하세요."
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(ContextCompat.getColor(context, R.color.kb_key_hint))
+            }
+
+            val addBtn = TextView(context).apply {
+                text = "+ 문구 추가하기"
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                background = ContextCompat.getDrawable(context, R.drawable.bg_key_enter)
+                setPadding(dp(16), dp(9), dp(16), dp(9))
+                layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(12)
+                }
+                setOnClickListener {
+                    vibrateLight()
+                    listener.onOpenBookmarkManagerClick()
+                }
+            }
+
+            emptyBox.addView(emptyMsg)
+            emptyBox.addView(addBtn)
+            bookmarkListContainer.addView(emptyBox)
+            return
+        }
+
+        items.forEach { phrase ->
+            val card = TextView(context).apply {
+                text = phrase
+                textSize = 13.5f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(ContextCompat.getColor(context, R.color.kb_key_text))
+                background = ContextCompat.getDrawable(context, R.drawable.bg_bookmark_item)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(6)
+                }
+                setOnClickListener {
+                    vibrateLight()
+                    listener.onBookmarkInsert(phrase)
+                    setBookmarksVisible(false)
+                }
+            }
+            bookmarkListContainer.addView(card)
+        }
     }
 
     fun setKeyboardState(mode: KeyboardMode, shift: ShiftState, enterActionLabel: String = enterLabel) {
@@ -166,6 +371,10 @@ class BaroKeyKeyboardView(
 
     fun refreshDimensions() {
         renderKeys()
+        if (isBookmarksOpen) {
+            bookmarksContainer.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, computePanelHeightPx())
+            renderBookmarks()
+        }
     }
 
     fun updateAutoCorrectBadge(enabled: Boolean) {

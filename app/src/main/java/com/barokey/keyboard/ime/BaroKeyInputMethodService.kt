@@ -73,6 +73,9 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         isSensitiveField = isPasswordOrSensitive(info)
+        if (!restarting) {
+            keyboardView?.setBookmarksVisible(false)
+        }
         keyboardView?.refreshDimensions()
         keyboardView?.updateAutoCorrectBadge(Prefs.isAutoCorrectEnabled(this))
         syncUiState(resolveEnterLabel(info))
@@ -319,6 +322,50 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
     override fun onOpenSettingsClick() {
         val intent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+    }
+
+    override fun onBookmarkInsert(text: String) {
+        val ic = currentInputConnection ?: return
+        cancelPendingCorrection()
+        clearUndo()
+        ic.beginBatchEdit()
+        commitComposingInternal()
+        ic.commitText(text, 1)
+        ic.endBatchEdit()
+        lastCheckedSegment = text.trim()
+        keyboardView?.showStatus("✓ 북마크 입력됨", R.color.kb_success)
+    }
+
+    override fun onSaveCurrentTextAsBookmark(): Boolean {
+        val ic = currentInputConnection ?: return false
+        commitComposingInternal()
+        val selected = ic.getSelectedText(0)?.toString()?.trim().orEmpty()
+        val candidate = if (selected.isNotEmpty()) {
+            selected
+        } else {
+            val before = ic.getTextBeforeCursor(500, 0)?.toString().orEmpty()
+            val after = ic.getTextAfterCursor(200, 0)?.toString().orEmpty()
+            (before + after).trim()
+        }
+
+        if (candidate.isEmpty()) {
+            keyboardView?.showStatus("저장할 글이 없습니다 · 추가/편집을 눌러주세요", R.color.kb_warn)
+            return false
+        }
+
+        val saved = Prefs.addBookmark(this, candidate)
+        if (saved) {
+            keyboardView?.showStatus("✓ 현재 글을 북마크에 저장했습니다", R.color.kb_success)
+        }
+        return saved
+    }
+
+    override fun onOpenBookmarkManagerClick() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(MainActivity.EXTRA_FOCUS_BOOKMARKS, true)
         }
         startActivity(intent)
     }

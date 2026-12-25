@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/mainScrollView"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/app_bg"
@@ -240,11 +241,72 @@
                 android:background="@drawable/bg_input"
                 android:gravity="top|start"
                 android:hint="여기를 눌러 바로키로 타이핑해보세요..."
+                android:importantForAutofill="no"
                 android:inputType="textMultiLine"
                 android:padding="12dp"
                 android:textColor="@color/app_text_primary"
                 android:textColorHint="@color/kb_key_hint"
                 android:textSize="15sp" />
+        </LinearLayout>
+
+        <!-- Bookmark Manager Card -->
+        <LinearLayout
+            android:id="@+id/cardBookmarks"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="4. 북마크 문구 관리"
+                android:textColor="@color/app_text_primary"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="자주 쓰는 문구를 저장해 두면 키보드 상단 북마크 아이콘에서 탭 한 번으로 입력할 수 있습니다."
+                android:textColor="@color/app_text_secondary"
+                android:textSize="12.5sp" />
+
+            <EditText
+                android:id="@+id/etNewBookmark"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_input"
+                android:gravity="top|start"
+                android:hint="예: 계좌번호, 주소, 자주 쓰는 인사말이나 프롬프트..."
+                android:importantForAutofill="no"
+                android:inputType="textMultiLine"
+                android:minHeight="68dp"
+                android:padding="12dp"
+                android:textColor="@color/app_text_primary"
+                android:textColorHint="@color/kb_key_hint"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btnAddBookmark"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:layout_marginTop="10dp"
+                android:backgroundTint="@color/kb_accent"
+                android:text="+ 북마크 문구 추가"
+                android:textColor="#FFFFFF"
+                android:textSize="13.5sp" />
+
+            <LinearLayout
+                android:id="@+id/llBookmarkList"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:orientation="vertical" />
         </LinearLayout>
 
         <!-- AI & Keyboard Preferences -->
@@ -259,7 +321,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="4. AI 교정 및 키보드 설정"
+                android:text="5. AI 교정 및 키보드 설정"
                 android:textColor="@color/app_text_primary"
                 android:textSize="16sp"
                 android:textStyle="bold" />
