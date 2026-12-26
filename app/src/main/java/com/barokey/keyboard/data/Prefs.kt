@@ -120,6 +120,15 @@ object Prefs {
         prefs(context).edit().putBoolean(KEY_HEIGHT_LARGE, large).apply()
     }
 
+    private const val KEY_REPLY_SUGGESTIONS = "reply_suggestions_enabled"
+
+    fun isReplySuggestionsEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_REPLY_SUGGESTIONS, true)
+
+    fun setReplySuggestionsEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_REPLY_SUGGESTIONS, enabled).apply()
+    }
+
     private const val KEY_BOOKMARKS = "saved_bookmarks_json"
 
     fun getBookmarks(context: Context): List<String> =

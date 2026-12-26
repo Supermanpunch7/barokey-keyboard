@@ -494,6 +494,24 @@
                 android:textColor="@color/app_text_primary"
                 android:textSize="14sp" />
 
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/swReplySuggestions"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:text="예상 답변 (보낸 글을 폰에서만 학습)"
+                android:textColor="@color/app_text_primary"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/btnClearReplies"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:background="?android:attr/selectableItemBackground"
+                android:gravity="center_vertical"
+                android:text="학습한 답변 모두 지우기"
+                android:textColor="@color/kb_error"
+                android:textSize="13sp" />
+
         </LinearLayout>
 
         <!-- Bottom Back to Keyboard Button -->

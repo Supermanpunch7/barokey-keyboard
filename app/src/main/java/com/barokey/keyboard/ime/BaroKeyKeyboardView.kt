@@ -19,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -41,6 +42,8 @@ interface KeyboardListener {
     fun onUndoClick()
     fun onOpenSettingsClick()
     fun onBookmarkInsert(text: String)
+    fun onSuggestionClick(text: String)
+    fun onSuggestionForget(text: String)
     fun onSaveCurrentTextAsBookmark(): Boolean
     fun onOpenBookmarkManagerClick()
     fun onCaptureClick()
@@ -76,6 +79,11 @@ class BaroKeyKeyboardView(
 
     private val toolbarCorrectBtn: TextView
     private val toolbarStatusText: TextView
+    private val suggestionScroll: HorizontalScrollView
+    private val suggestionRow: LinearLayout
+    private var shownSuggestions: List<String> = emptyList()
+    private var noticeUntilMs = 0L
+    private var pendingIdle: Runnable? = null
     private val toolbarUndoBtn: TextView
     private val toolbarCaptureBtn: ImageView
     private val toolbarBookmarkBtn: ImageView
@@ -132,6 +140,22 @@ class BaroKeyKeyboardView(
             ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(10), 0, dp(6), 0)
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        // Takes the place of the status text while there are replies to offer
+        suggestionRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        suggestionScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            isHorizontalFadingEdgeEnabled = true
+            visibility = View.GONE
+            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+                marginStart = dp(6)
+                marginEnd = dp(4)
+            }
+            addView(suggestionRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
 
         toolbarUndoBtn = TextView(context).apply {
@@ -196,6 +220,7 @@ class BaroKeyKeyboardView(
 
         toolbar.addView(toolbarCorrectBtn)
         toolbar.addView(toolbarStatusText)
+        toolbar.addView(suggestionScroll)
         toolbar.addView(toolbarUndoBtn)
         toolbar.addView(toolbarCaptureBtn)
         toolbar.addView(toolbarBookmarkBtn)
@@ -423,7 +448,18 @@ class BaroKeyKeyboardView(
         }
     }
 
-    fun showStatus(message: String, colorRes: Int = R.color.kb_key_hint, clickableToSettings: Boolean = false) {
+    /** A message that stays readable for [holdMs] before suggestions may replace it. */
+    fun showStatus(
+        message: String,
+        colorRes: Int = R.color.kb_key_hint,
+        clickableToSettings: Boolean = false,
+        holdMs: Long = NOTICE_MS
+    ) {
+        cancelPendingIdle()
+        noticeUntilMs = SystemClock.uptimeMillis() + holdMs
+        shownSuggestions = emptyList()
+        suggestionScroll.visibility = View.GONE
+        toolbarStatusText.visibility = View.VISIBLE
         toolbarStatusText.text = message
         toolbarStatusText.setTextColor(ContextCompat.getColor(context, colorRes))
         if (clickableToSettings) {
@@ -432,6 +468,56 @@ class BaroKeyKeyboardView(
             toolbarStatusText.setOnClickListener(null)
             toolbarStatusText.isClickable = false
         }
+    }
+
+    /** Shows what belongs in the toolbar when nothing special happens, after any notice was read. */
+    fun showIdle(show: () -> Unit) {
+        cancelPendingIdle()
+        val wait = noticeUntilMs - SystemClock.uptimeMillis()
+        if (wait <= 0) {
+            show()
+        } else {
+            pendingIdle = Runnable { show() }.also { handler.postDelayed(it, wait) }
+        }
+    }
+
+    private fun cancelPendingIdle() {
+        pendingIdle?.let { handler.removeCallbacks(it) }
+        pendingIdle = null
+    }
+
+    fun showSuggestions(items: List<String>) {
+        if (items == shownSuggestions) return
+        shownSuggestions = items
+        suggestionRow.removeAllViews()
+        items.forEach { reply ->
+            val chip = TextView(context).apply {
+                text = reply
+                textSize = 13f
+                maxLines = 1
+                maxWidth = dp(200)
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+                setTextColor(ContextCompat.getColor(context, R.color.kb_key_text))
+                background = ContextCompat.getDrawable(context, R.drawable.bg_pill_btn)
+                setPadding(dp(11), dp(5), dp(11), dp(5))
+                setOnClickListener {
+                    vibrateLight()
+                    listener.onSuggestionClick(reply)
+                }
+                setOnLongClickListener {
+                    vibrateMedium()
+                    listener.onSuggestionForget(reply)
+                    true
+                }
+            }
+            suggestionRow.addView(chip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(5)
+            })
+        }
+        suggestionScroll.scrollTo(0, 0)
+        toolbarStatusText.visibility = View.GONE
+        suggestionScroll.visibility = View.VISIBLE
     }
 
     fun setUndoVisible(visible: Boolean) {
@@ -678,6 +764,7 @@ class BaroKeyKeyboardView(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         tracker.cancel()
+        cancelPendingIdle()
         cancelTimers()
     }
 
@@ -717,5 +804,6 @@ class BaroKeyKeyboardView(
         // A slightly slow tap must not turn into a number
         const val LONG_PRESS_MS = 430L
         const val MIN_PRESSED_MS = 90L
+        const val NOTICE_MS = 1500L
     }
 }

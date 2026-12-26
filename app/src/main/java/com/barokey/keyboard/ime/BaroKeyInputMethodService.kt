@@ -26,6 +26,8 @@ import com.barokey.keyboard.capture.CapturePermissionActivity
 import com.barokey.keyboard.capture.CaptureSession
 import com.barokey.keyboard.data.Prefs
 import com.barokey.keyboard.data.TriggerMode
+import com.barokey.keyboard.reply.ReplyPredictor
+import com.barokey.keyboard.reply.ReplyStore
 import com.barokey.keyboard.update.UpdateCheckResult
 import com.barokey.keyboard.update.UpdateChecker
 import kotlinx.coroutines.CoroutineScope
@@ -95,6 +97,8 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
         clearUndo()
         if (!restarting) restoredText = ""
         isSensitiveField = isPasswordOrSensitive(attribute)
+        // Some apps restart the field when a message is sent
+        if (restarting) learnIfSent() else resetDraft()
         deliverPendingCapture()
     }
 
@@ -108,6 +112,7 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
         keyboardView?.updateAutoCorrectBadge(Prefs.isAutoCorrectEnabled(this))
         syncUiState(resolveEnterLabel(info))
         refreshIdleBanner()
+        readDraft()
         maybeCheckForUpdatesInBackground()
         deliverPendingCapture()
     }
@@ -117,6 +122,7 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
         keyboardView?.cancelTouches()
         commitComposingInternal()
         cancelPendingCorrection()
+        mainHandler.removeCallbacks(draftRunnable)
     }
 
     override fun onUpdateSelection(
@@ -130,6 +136,8 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
         super.onUpdateSelection(
             oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd
         )
+        if (newSelStart == 0 && newSelEnd == 0 && oldSelStart == oldSelEnd) learnIfSent()
+        scheduleDraftRead()
         if (!automata.isComposing) return
         if (ComposingGuard.isConsistent(newSelStart, newSelEnd, candidatesEnd)) return
 
@@ -227,6 +235,7 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
     override fun onBackspace() {
         val ic = currentInputConnection ?: return
         cancelPendingCorrection()
+        draft = "" // A field emptied by deleting was not sent
 
         if (automata.isComposing) {
             val (_, nextComposing) = automata.backspace()
@@ -287,6 +296,7 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
         val ic = currentInputConnection ?: return
         cancelPendingCorrection()
         clearUndo()
+        readDraft()
         commitComposingInternal()
 
         val info = currentInputEditorInfo
@@ -504,7 +514,7 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
         if (!isManual && target.trim() == lastCheckedSegment) return
 
         lastCheckedSegment = target.trim()
-        keyboardView?.showStatus("✨ AI 교정 중...", R.color.kb_accent)
+        keyboardView?.showStatus("✨ AI 교정 중...", R.color.kb_accent, holdMs = 0L)
 
         activeCorrectionJob = serviceScope.launch {
             val result = corrector.correct(
@@ -692,27 +702,106 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
     }
 
     private fun refreshIdleBanner() {
+        keyboardView?.showIdle { showIdleBanner() }
+    }
+
+    private fun showIdleBanner() {
         val view = keyboardView ?: return
         val cachedLatestCode = Prefs.getCachedLatestVersionCode(this)
         val cachedLatestName = Prefs.getCachedLatestVersionName(this)
+        fun banner(message: String, colorRes: Int, toSettings: Boolean = false) =
+            view.showStatus(message, colorRes, clickableToSettings = toSettings, holdMs = 0L)
         when {
-            isSensitiveField -> view.showStatus("🔒 비밀번호 입력칸 (교정 중지)", R.color.kb_key_hint)
-            Prefs.getApiKey(this).isBlank() -> view.showStatus(
-                "탭하여 Gemini API 키 설정 →",
-                R.color.kb_warn,
-                clickableToSettings = true
-            )
-            cachedLatestCode > BuildConfig.VERSION_CODE && cachedLatestName.isNotEmpty() -> view.showStatus(
-                "⬆ 새 버전 v$cachedLatestName 업데이트 →",
-                R.color.kb_accent,
-                clickableToSettings = true
-            )
-            !Prefs.isAutoCorrectEnabled(this) -> view.showStatus(
-                "길게 눌러 AUTO 전환",
-                R.color.kb_key_hint
-            )
-            else -> view.showStatus("AUTO 대기 중 · 길게 눌러 해제", R.color.kb_key_hint)
+            isSensitiveField -> banner("🔒 비밀번호 입력칸 (교정 중지)", R.color.kb_key_hint)
+            // Once typing has started, replies matter more than the setup and update hints
+            draft.isNotEmpty() && suggestions.isNotEmpty() -> view.showSuggestions(suggestions)
+            Prefs.getApiKey(this).isBlank() ->
+                banner("탭하여 Gemini API 키 설정 →", R.color.kb_warn, toSettings = true)
+            cachedLatestCode > BuildConfig.VERSION_CODE && cachedLatestName.isNotEmpty() ->
+                banner("⬆ 새 버전 v$cachedLatestName 업데이트 →", R.color.kb_accent, toSettings = true)
+            suggestions.isNotEmpty() -> view.showSuggestions(suggestions)
+            !Prefs.isAutoCorrectEnabled(this) -> banner("길게 눌러 AUTO 전환", R.color.kb_key_hint)
+            else -> banner("AUTO 대기 중 · 길게 눌러 해제", R.color.kb_key_hint)
         }
+    }
+
+    // --- Reply suggestions ---
+
+    // What the field held when typing last paused; a field that then empties was sent
+    private var draft: String = ""
+    private var suggestions: List<String> = emptyList()
+    private val draftRunnable = Runnable { readDraft() }
+
+    private fun areRepliesAllowed(): Boolean {
+        val info = currentInputEditorInfo ?: return false
+        if (isSensitiveField || !Prefs.isReplySuggestionsEnabled(this)) return false
+        if (info.inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return false
+        // Incognito fields ask not to be learned from
+        if (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0) return false
+        // Search boxes and forms are not conversations
+        return when (info.imeOptions and EditorInfo.IME_MASK_ACTION) {
+            EditorInfo.IME_ACTION_SEARCH, EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_NEXT -> false
+            else -> true
+        }
+    }
+
+    private fun resetDraft() {
+        mainHandler.removeCallbacks(draftRunnable)
+        draft = ""
+        suggestions = emptyList()
+    }
+
+    /** Delayed so that fast typing never waits for the editor. */
+    private fun scheduleDraftRead() {
+        mainHandler.removeCallbacks(draftRunnable)
+        mainHandler.postDelayed(draftRunnable, DRAFT_READ_MS)
+    }
+
+    /** Text of the whole field, or null if there is more after the cursor or it can't be read. */
+    private fun textUpToCursor(): String? {
+        val ic = currentInputConnection ?: return null
+        if (!ic.getTextAfterCursor(1, 0).isNullOrEmpty() || !ic.getSelectedText(0).isNullOrEmpty()) return null
+        return ic.getTextBeforeCursor(DRAFT_MAX_CHARS, 0)?.toString()
+    }
+
+    private fun readDraft() {
+        mainHandler.removeCallbacks(draftRunnable)
+        val hadSuggestions = suggestions.isNotEmpty()
+        val text = if (areRepliesAllowed()) textUpToCursor() else null
+        draft = text.orEmpty()
+        suggestions = if (text == null) emptyList() else ReplyStore.suggest(this, text)
+        if (hadSuggestions || suggestions.isNotEmpty()) refreshIdleBanner()
+    }
+
+    private fun learnIfSent() {
+        if (draft.isEmpty() || !areRepliesAllowed() || textUpToCursor() != "") return
+        ReplyStore.learn(this, draft)
+        readDraft()
+    }
+
+    override fun onSuggestionClick(text: String) {
+        val ic = currentInputConnection ?: return
+        val typed = textUpToCursor()
+        if (typed == null || !ReplyPredictor.completes(text, typed)) {
+            readDraft()
+            return
+        }
+        cancelPendingCorrection()
+        clearUndo()
+        ic.beginBatchEdit()
+        commitComposingInternal()
+        if (typed.isNotEmpty()) ic.deleteSurroundingText(typed.length, 0)
+        ic.commitText(text, 1)
+        ic.endBatchEdit()
+        lastCheckedSegment = text
+        scheduleDraftRead()
+    }
+
+    override fun onSuggestionForget(text: String) {
+        ReplyStore.forget(this, text)
+        readDraft()
+        keyboardView?.showStatus("'$text' 학습 기록을 지웠습니다", R.color.kb_key_hint)
+        refreshIdleBanner()
     }
 
     private fun maybeCheckForUpdatesInBackground() {
@@ -771,5 +860,7 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
 
     private companion object {
         const val UNDO_KEEP_KEYS = 24
+        const val DRAFT_READ_MS = 120L
+        const val DRAFT_MAX_CHARS = 200
     }
 }
