@@ -2,11 +2,13 @@ package com.barokey.keyboard.ime
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -57,7 +59,10 @@ class BaroKeyKeyboardView(
     private val listener: KeyboardListener
 ) : LinearLayout(context), KeyPressTracker.Host {
 
-    private class KeyHolder(val spec: KeySpec, val container: View, val label: TextView)
+    private class KeyHolder(val spec: KeySpec, val container: View, val label: TextView) {
+        var pressedAt = 0L
+        val clearPressed = Runnable { container.isPressed = false }
+    }
 
     private val tracker = KeyPressTracker(this)
     private var grid: KeyGrid? = null
@@ -492,7 +497,7 @@ class BaroKeyKeyboardView(
             val hintText = TextView(context).apply {
                 text = spec.hint
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
-                setTextColor(ContextCompat.getColor(context, R.color.kb_key_hint))
+                setTextColor(keyTextColors(ContextCompat.getColor(context, R.color.kb_key_hint)))
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -516,6 +521,12 @@ class BaroKeyKeyboardView(
         return KeyHolder(spec, container, label)
     }
 
+    /** Dark text while pressed, to stay readable on the bright pressed background. */
+    private fun keyTextColors(normal: Int) = ColorStateList(
+        arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
+        intArrayOf(ContextCompat.getColor(context, R.color.kb_key_text_pressed), normal)
+    )
+
     private fun refreshLabels() {
         val isShifted = shiftState != ShiftState.OFF
         holders.forEach { row ->
@@ -531,13 +542,13 @@ class BaroKeyKeyboardView(
                     else -> if (isShifted) spec.shiftLabel else spec.label
                 }
                 holder.label.setTextColor(
-                    when {
+                    keyTextColors(when {
                         spec.action == KeyAction.ENTER -> Color.WHITE
                         spec.action == KeyAction.SHIFT && isShifted ->
                             ContextCompat.getColor(context, R.color.kb_accent)
                         spec.action == KeyAction.SPACE -> ContextCompat.getColor(context, R.color.kb_key_hint)
                         else -> ContextCompat.getColor(context, R.color.kb_key_text)
-                    }
+                    })
                 )
                 holder.label.setTextSize(
                     TypedValue.COMPLEX_UNIT_SP,
@@ -600,11 +611,16 @@ class BaroKeyKeyboardView(
 
     override fun onPressed(hit: KeyGrid.Hit) {
         vibrateLight()
-        holderOf(hit)?.container?.isPressed = true
+        holderOf(hit)?.let {
+            handler.removeCallbacks(it.clearPressed)
+            it.pressedAt = SystemClock.uptimeMillis()
+            it.container.isPressed = true
+        }
     }
 
     override fun onReleased(hit: KeyGrid.Hit) {
-        holderOf(hit)?.container?.isPressed = false
+        // Keep the highlight up briefly so even a very quick tap is visible
+        holderOf(hit)?.let { handler.postAtTime(it.clearPressed, it.pressedAt + MIN_PRESSED_MS) }
     }
 
     private fun holderOf(hit: KeyGrid.Hit): KeyHolder? =
@@ -700,5 +716,6 @@ class BaroKeyKeyboardView(
     private companion object {
         // A slightly slow tap must not turn into a number
         const val LONG_PRESS_MS = 430L
+        const val MIN_PRESSED_MS = 90L
     }
 }

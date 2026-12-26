@@ -3,11 +3,12 @@
     <color name="kb_bg">#0F1115</color>
     <color name="kb_toolbar_bg">#14171D</color>
     <color name="kb_key_bg">#2A2E37</color>
-    <color name="kb_key_pressed">#414857</color>
+    <color name="kb_key_pressed">#C3CEE3</color>
     <color name="kb_key_special_bg">#1E222A</color>
-    <color name="kb_key_special_pressed">#323846</color>
+    <color name="kb_key_special_pressed">#C3CEE3</color>
     <color name="kb_key_enter_bg">#3B82F6</color>
-    <color name="kb_key_enter_pressed">#2563EB</color>
+    <color name="kb_key_enter_pressed">#BFDBFE</color>
+    <color name="kb_key_text_pressed">#0F1115</color>
     <color name="kb_key_text">#F3F5F8</color>
     <color name="kb_key_hint">#8A93A5</color>
     <color name="kb_accent">#3B82F6</color>
