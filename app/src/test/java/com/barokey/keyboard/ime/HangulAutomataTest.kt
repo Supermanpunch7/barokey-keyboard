@@ -82,4 +82,28 @@ class HangulAutomataTest {
         assertEquals(Pair(true, "ㅇ"), a.backspace())
         assertEquals(Pair(true, ""), a.backspace())
     }
+
+    @Test
+    fun testLoadContinuesAFinishedSyllable() {
+        val automata = HangulAutomata()
+        assertEquals(true, automata.load('좋'))
+        assertEquals("좋", automata.currentComposingText())
+        val next = automata.inputJamo('ㅏ')
+        assertEquals("조", next.committed)
+        assertEquals("하", next.composing)
+        assertEquals(false, automata.load('a'))
+        assertEquals(false, automata.isComposing)
+    }
+
+    @Test
+    fun testExpectation() {
+        val automata = HangulAutomata()
+        assertEquals(JamoExpectation.NONE, automata.expectation())
+        automata.inputJamo('ㅎ')
+        assertEquals(JamoExpectation.VOWEL, automata.expectation())
+        automata.inputJamo('ㅗ')
+        assertEquals(JamoExpectation.NONE, automata.expectation()) // ㅘ still possible
+        automata.inputJamo('ㅏ')
+        assertEquals(JamoExpectation.CONSONANT, automata.expectation())
+    }
 }

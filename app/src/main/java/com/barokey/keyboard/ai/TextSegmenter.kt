@@ -105,7 +105,91 @@ object TextSegmenter {
             finalResult = leadingWs + repairStrayJamo(cleaned.trim()) + trailingWs
         }
 
-        return if (finalResult == original) null else finalResult
+        if (finalResult == original) return null
+        if (!keepsProtectedTokens(origTrimmed, finalResult)) return null
+        if (isRewrite(origTrimmed, finalResult.trim())) return null
+        return finalResult
+    }
+
+    private val DIGITS_REGEX = Regex("""\d+""")
+    private val LINK_REGEX = Regex("""(https?://|www\.)\S+|[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}""", RegexOption.IGNORE_CASE)
+
+    /** Numbers and links must come back exactly as typed. */
+    private fun keepsProtectedTokens(original: String, corrected: String): Boolean {
+        val digitsBefore = DIGITS_REGEX.findAll(original).joinToString("") { it.value }
+        val digitsAfter = DIGITS_REGEX.findAll(corrected).joinToString("") { it.value }
+        return digitsBefore == digitsAfter &&
+            LINK_REGEX.findAll(original).all { corrected.contains(it.value) }
+    }
+
+    /**
+     * True if [corrected] is a different sentence (an answer, a paraphrase) and not a typo fix.
+     * Compared jamo by jamo without spaces, so spacing fixes and one-key typos cost little.
+     */
+    private fun isRewrite(original: String, corrected: String): Boolean {
+        if (original.none { it in '가'..'힣' }) return false
+        val a = toJamo(original)
+        val b = toJamo(corrected)
+        if (a.length < 10) return false
+        return editDistance(a, b) > maxOf(a.length, b.length) * 0.5
+    }
+
+    private fun toJamo(text: String): String = buildString {
+        for (c in text) {
+            if (c.isWhitespace()) continue
+            if (c in '가'..'힣') {
+                val index = c.code - 0xAC00
+                append(CHOSEONG[index / 588])
+                append(JUNGSEONG[index % 588 / 28])
+                if (index % 28 != 0) append(JONGSEONG[index % 28])
+            } else {
+                append(c)
+            }
+        }
+    }
+
+    private fun editDistance(a: String, b: String): Int {
+        var prev = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            val cur = IntArray(b.length + 1)
+            cur[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            }
+            prev = cur
+        }
+        return prev[b.length]
+    }
+
+    /**
+     * Cuts the word still being typed, so the model never has to guess its ending.
+     * Text ending in a space or sentence punctuation is returned unchanged.
+     */
+    fun dropUnfinishedWord(text: String): String {
+        val last = text.lastOrNull() ?: return text
+        if (last.isWhitespace() || last in ".?!,") return text
+        return text.substring(0, text.indexOfLast { it.isWhitespace() } + 1)
+    }
+
+    /** True if [text] ends in a lone jamo, i.e. the user is in the middle of a syllable. */
+    fun endsMidSyllable(text: String): Boolean {
+        val start = text.indexOfLast { !isJamo(it) } + 1
+        return start < text.length && !isIntentionalRun(text, start, text.length)
+    }
+
+    /** Removes everything up to and including [guard], a passage the user restored with undo. */
+    fun skipRestored(segment: String, guard: String): String {
+        if (guard.isEmpty()) return segment
+        val idx = segment.lastIndexOf(guard)
+        return if (idx < 0) segment else segment.substring(idx + guard.length)
+    }
+
+    /** Length of the shared start of [a] and [b], never splitting a surrogate pair. */
+    fun commonPrefixLength(a: String, b: String): Int {
+        var n = 0
+        while (n < a.length && n < b.length && a[n] == b[n]) n++
+        return if (n > 0 && a[n - 1].isHighSurrogate()) n - 1 else n
     }
 
     private val CHOSEONG = charArrayOf(
@@ -129,7 +213,25 @@ object TextSegmenter {
     private fun isJamo(c: Char): Boolean = c in 'ㄱ'..'ㅣ'
 
     private fun isEmoticonRun(run: String): Boolean =
-        run.length >= 2 && run.all { it == run[0] } && run[0] in "ㅋㅎㅠㅜ"
+        run.length >= 2 && run.all { it in "ㅋㅎㅠㅜ" } &&
+            !(run.length == 2 && run[0] in "ㅋㅎ" && run[1] in "ㅠㅜ") // ㅎㅜ is an unfinished 후
+
+    // Chat shorthand that stands alone as a word
+    private val CHAT_ABBREVIATIONS = setOf(
+        "ㅇㅇ", "ㄴㄴ", "ㄱㄱ", "ㄷㄷ", "ㅂㅂ", "ㅇㅋ", "ㄱㅅ", "ㅈㅅ", "ㅊㅋ", "ㅎㅇ",
+        "ㅂㅇ", "ㅇㅈ", "ㄹㅇ", "ㄱㄷ", "ㅅㄱ", "ㅁㄹ", "ㅇㄷ", "ㄱㄱㄱ", "ㄷㄷㄷ", "ㅇㅇㅇ"
+    )
+
+    /** Jamo in [start, end) of [text] that people type on purpose. */
+    private fun isIntentionalRun(text: String, start: Int, end: Int): Boolean {
+        val run = text.substring(start, end)
+        if (isEmoticonRun(run)) return true
+        val closed = end == text.length || !text[end].isLetterOrDigit()
+        if (!closed) return false
+        if (run == "ㅋ" || run == "ㅎ") return true
+        val opened = start == 0 || !text[start - 1].isLetterOrDigit()
+        return opened && run in CHAT_ABBREVIATIONS
+    }
 
     /** True if [text] contains standalone jamo that is not an emoticon run (ㅋㅋ, ㅠㅠ…). */
     fun hasStrayJamo(text: String): Boolean {
@@ -138,7 +240,7 @@ object TextSegmenter {
             if (isJamo(text[i])) {
                 var j = i
                 while (j < text.length && isJamo(text[j])) j++
-                if (!isEmoticonRun(text.substring(i, j))) return true
+                if (!isIntentionalRun(text, i, j)) return true
                 i = j
             } else {
                 i++
@@ -152,7 +254,7 @@ object TextSegmenter {
      * composable sequences become syllables (ㅇㅡㄹ → 을), known particle
      * fragments are restored (ㅇㄹ → 을), a lone ㅜ/ㅠ becomes ㅠㅠ, and any
      * other leftover single consonant/vowel is dropped so it never shows.
-     * Intentional emoticon runs (ㅋㅋㅋ, ㅎㅎ, ㅠㅠ, ㅜㅜ) are kept.
+     * Intentional runs (ㅋㅋㅋ, ㅠㅠ) and chat shorthand (ㅇㅇ, ㄱㅅ) are kept.
      */
     fun repairStrayJamo(text: String): String {
         val sb = StringBuilder()
@@ -165,7 +267,17 @@ object TextSegmenter {
             }
             var j = i
             while (j < text.length && isJamo(text[j])) j++
-            sb.append(repairJamoRun(text.substring(i, j)))
+            val run = text.substring(i, j)
+            val prev = sb.lastOrNull()
+            val jong = if (run.length == 1) JONGSEONG.indexOf(run[0]) else -1
+            if (isIntentionalRun(text, i, j)) {
+                sb.append(run)
+            } else if (jong > 0 && prev != null && prev in '가'..'힣' && (prev.code - 0xAC00) % 28 == 0) {
+                // 하ㄴ다 -> 한다
+                sb.setCharAt(sb.length - 1, (prev.code + jong).toChar())
+            } else {
+                sb.append(repairJamoRun(run))
+            }
             i = j
         }
         // Dropping a stray jamo can leave double spaces behind
@@ -173,7 +285,6 @@ object TextSegmenter {
     }
 
     private fun repairJamoRun(run: String): String {
-        if (isEmoticonRun(run)) return run
         JAMO_FRAGMENT_MAP[run]?.let { return it }
 
         val sb = StringBuilder()

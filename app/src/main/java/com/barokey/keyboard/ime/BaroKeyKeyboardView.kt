@@ -41,6 +41,9 @@ interface KeyboardListener {
     fun onBookmarkInsert(text: String)
     fun onSaveCurrentTextAsBookmark(): Boolean
     fun onOpenBookmarkManagerClick()
+    fun onCaptureClick()
+    fun jamoExpectation(): JamoExpectation
+    fun composingText(): String
 }
 
 enum class ShiftState {
@@ -52,7 +55,13 @@ enum class ShiftState {
 class BaroKeyKeyboardView(
     context: Context,
     private val listener: KeyboardListener
-) : LinearLayout(context) {
+) : LinearLayout(context), KeyPressTracker.Host {
+
+    private class KeyHolder(val spec: KeySpec, val container: View, val label: TextView)
+
+    private val tracker = KeyPressTracker(this)
+    private var grid: KeyGrid? = null
+    private var holders: List<List<KeyHolder>> = emptyList()
 
     private val handler = Handler(Looper.getMainLooper())
     private var currentMode: KeyboardMode = KeyboardMode.KOREAN
@@ -63,9 +72,10 @@ class BaroKeyKeyboardView(
     private val toolbarCorrectBtn: TextView
     private val toolbarStatusText: TextView
     private val toolbarUndoBtn: TextView
+    private val toolbarCaptureBtn: ImageView
     private val toolbarBookmarkBtn: ImageView
     private val toolbarSettingsBtn: ImageView
-    private val keysContainer: LinearLayout
+    private val keysContainer: KeysSurface
     private val bookmarksContainer: LinearLayout
     private val bookmarkListContainer: LinearLayout
     private val bookmarkCountBadge: TextView
@@ -76,7 +86,8 @@ class BaroKeyKeyboardView(
     init {
         orientation = VERTICAL
         setBackgroundColor(ContextCompat.getColor(context, R.color.kb_bg))
-        setPadding(dp(3), dp(4), dp(3), dp(10))
+        // Side and bottom padding belong to the key area, so touches there still count
+        setPadding(0, dp(4), 0, 0)
 
         // --- Top AI Toolbar ---
         val toolbar = LinearLayout(context).apply {
@@ -85,6 +96,8 @@ class BaroKeyKeyboardView(
             setBackgroundColor(ContextCompat.getColor(context, R.color.kb_toolbar_bg))
             setPadding(dp(8), dp(6), dp(6), dp(6))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(44)).apply {
+                marginStart = dp(3)
+                marginEnd = dp(3)
                 bottomMargin = dp(4)
             }
         }
@@ -133,6 +146,21 @@ class BaroKeyKeyboardView(
             }
         }
 
+        toolbarCaptureBtn = ImageView(context).apply {
+            setImageResource(R.drawable.ic_capture_simple)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = "화면 캡처"
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            background = ContextCompat.getDrawable(context, R.drawable.bg_icon_simple)
+            layoutParams = LayoutParams(dp(34), dp(34)).apply {
+                marginEnd = dp(2)
+            }
+            setOnClickListener {
+                vibrateLight()
+                listener.onCaptureClick()
+            }
+        }
+
         toolbarBookmarkBtn = ImageView(context).apply {
             setImageResource(R.drawable.ic_bookmark_simple)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -164,13 +192,15 @@ class BaroKeyKeyboardView(
         toolbar.addView(toolbarCorrectBtn)
         toolbar.addView(toolbarStatusText)
         toolbar.addView(toolbarUndoBtn)
+        toolbar.addView(toolbarCaptureBtn)
         toolbar.addView(toolbarBookmarkBtn)
         toolbar.addView(toolbarSettingsBtn)
         addView(toolbar)
 
         // --- Keys Container ---
-        keysContainer = LinearLayout(context).apply {
+        keysContainer = KeysSurface(context).apply {
             orientation = VERTICAL
+            setPadding(dp(3), 0, dp(3), dp(10))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
         addView(keysContainer)
@@ -179,7 +209,7 @@ class BaroKeyKeyboardView(
         bookmarksContainer = LinearLayout(context).apply {
             orientation = VERTICAL
             visibility = View.GONE
-            setPadding(dp(6), dp(2), dp(6), dp(2))
+            setPadding(dp(9), dp(2), dp(9), dp(12))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, computePanelHeightPx())
         }
 
@@ -276,7 +306,7 @@ class BaroKeyKeyboardView(
 
     private fun computePanelHeightPx(): Int {
         val rowHeightDp = if (Prefs.isLargeHeight(context)) 56 else 50
-        return dp((rowHeightDp + 6) * 4)
+        return dp((rowHeightDp + 6) * 4 + 10)
     }
 
     fun setBookmarksVisible(visible: Boolean) {
@@ -360,13 +390,12 @@ class BaroKeyKeyboardView(
     }
 
     fun setKeyboardState(mode: KeyboardMode, shift: ShiftState, enterActionLabel: String = enterLabel) {
-        val needsRebuild = (mode != currentMode) || (shift != shiftState) || (enterActionLabel != enterLabel)
+        val modeChanged = mode != currentMode
         currentMode = mode
         shiftState = shift
         enterLabel = enterActionLabel
-        if (needsRebuild) {
-            renderKeys()
-        }
+        // Shift only relabels: rebuilding the keys here would drop a finger already on one
+        if (modeChanged) renderKeys() else refreshLabels()
     }
 
     fun refreshDimensions() {
@@ -404,8 +433,9 @@ class BaroKeyKeyboardView(
         toolbarUndoBtn.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
+    fun cancelTouches() = tracker.cancel()
+
     private fun renderKeys() {
-        cancelTimers()
         keysContainer.removeAllViews()
 
         val rows = KeyboardLayouts.rowsFor(currentMode)
@@ -413,7 +443,8 @@ class BaroKeyKeyboardView(
         val keyMarginH = dp(2)
         val rowMarginV = dp(3)
 
-        rows.forEach { rowKeys ->
+        grid = null
+        holders = rows.map { rowKeys ->
             val rowLayout = LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER
@@ -425,66 +456,26 @@ class BaroKeyKeyboardView(
                 }
             }
 
-            rowKeys.forEach { spec ->
-                val keyView = createKeyView(spec)
+            val rowHolders = rowKeys.map { spec ->
+                val holder = createKey(spec)
                 val lp = LayoutParams(0, LayoutParams.MATCH_PARENT, spec.weight).apply {
                     marginStart = keyMarginH
                     marginEnd = keyMarginH
                 }
-                rowLayout.addView(keyView, lp)
+                rowLayout.addView(holder.container, lp)
+                holder
             }
 
             keysContainer.addView(rowLayout)
+            rowHolders
         }
+        refreshLabels()
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun createKeyView(spec: KeySpec): View {
+    private fun createKey(spec: KeySpec): KeyHolder {
         val container = FrameLayout(context)
-        val isShifted = shiftState != ShiftState.OFF
-
-        val bgRes = when (spec.action) {
-            KeyAction.ENTER -> R.drawable.bg_key_enter
-            KeyAction.SHIFT -> if (isShifted) R.drawable.bg_key_shift_active else R.drawable.bg_key_special
-            KeyAction.BACKSPACE,
-            KeyAction.MODE_SYMBOLS,
-            KeyAction.MODE_SYMBOLS_PAGE,
-            KeyAction.MODE_LANG -> R.drawable.bg_key_special
-            KeyAction.CHAR, KeyAction.SPACE -> R.drawable.bg_key_normal
-        }
-        container.background = ContextCompat.getDrawable(context, bgRes)
-
-        val displayLabel = when (spec.action) {
-            KeyAction.ENTER -> enterLabel
-            KeyAction.SHIFT -> when (shiftState) {
-                ShiftState.LOCKED -> "⇪"
-                ShiftState.ONCE -> "⬆"
-                ShiftState.OFF -> "⇧"
-            }
-            else -> if (isShifted) spec.shiftLabel else spec.label
-        }
-
-        val mainText = TextView(context).apply {
-            text = displayLabel
+        val label = TextView(context).apply {
             gravity = Gravity.CENTER
-            setTextColor(
-                when {
-                    spec.action == KeyAction.ENTER -> Color.WHITE
-                    spec.action == KeyAction.SHIFT && isShifted -> ContextCompat.getColor(context, R.color.kb_accent)
-                    spec.action == KeyAction.SPACE -> ContextCompat.getColor(context, R.color.kb_key_hint)
-                    else -> ContextCompat.getColor(context, R.color.kb_key_text)
-                }
-            )
-            setTextSize(
-                TypedValue.COMPLEX_UNIT_SP,
-                when (spec.action) {
-                    KeyAction.SPACE -> 13f
-                    KeyAction.MODE_SYMBOLS, KeyAction.MODE_SYMBOLS_PAGE, KeyAction.MODE_LANG -> 13f
-                    KeyAction.ENTER -> if (enterLabel.length > 1) 14f else 20f
-                    KeyAction.SHIFT, KeyAction.BACKSPACE -> 19f
-                    KeyAction.CHAR -> 20f
-                }
-            )
             typeface = if (spec.action == KeyAction.ENTER || spec.action == KeyAction.MODE_LANG) {
                 Typeface.DEFAULT_BOLD
             } else {
@@ -495,7 +486,7 @@ class BaroKeyKeyboardView(
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        container.addView(mainText)
+        container.addView(label)
 
         if (!spec.hint.isNullOrEmpty()) {
             val hintText = TextView(context).apply {
@@ -514,97 +505,152 @@ class BaroKeyKeyboardView(
             container.addView(hintText)
         }
 
-        var longPressFired = false
+        container.background = ContextCompat.getDrawable(
+            context,
+            when (spec.action) {
+                KeyAction.ENTER -> R.drawable.bg_key_enter
+                KeyAction.CHAR, KeyAction.SPACE -> R.drawable.bg_key_normal
+                else -> R.drawable.bg_key_special
+            }
+        )
+        return KeyHolder(spec, container, label)
+    }
 
-        container.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    v.isPressed = true
-                    longPressFired = false
-                    cancelTimers()
-
+    private fun refreshLabels() {
+        val isShifted = shiftState != ShiftState.OFF
+        holders.forEach { row ->
+            row.forEach { holder ->
+                val spec = holder.spec
+                holder.label.text = when (spec.action) {
+                    KeyAction.ENTER -> enterLabel
+                    KeyAction.SHIFT -> when (shiftState) {
+                        ShiftState.LOCKED -> "⇪"
+                        ShiftState.ONCE -> "⬆"
+                        ShiftState.OFF -> "⇧"
+                    }
+                    else -> if (isShifted) spec.shiftLabel else spec.label
+                }
+                holder.label.setTextColor(
+                    when {
+                        spec.action == KeyAction.ENTER -> Color.WHITE
+                        spec.action == KeyAction.SHIFT && isShifted ->
+                            ContextCompat.getColor(context, R.color.kb_accent)
+                        spec.action == KeyAction.SPACE -> ContextCompat.getColor(context, R.color.kb_key_hint)
+                        else -> ContextCompat.getColor(context, R.color.kb_key_text)
+                    }
+                )
+                holder.label.setTextSize(
+                    TypedValue.COMPLEX_UNIT_SP,
                     when (spec.action) {
-                        KeyAction.BACKSPACE -> {
-                            vibrateLight()
-                            listener.onBackspace()
-                            val repeat = object : Runnable {
-                                override fun run() {
-                                    vibrateLight()
-                                    listener.onBackspace()
-                                    handler.postDelayed(this, 60L)
-                                }
-                            }
-                            activeRepeatRunnable = repeat
-                            handler.postDelayed(repeat, 380L)
-                        }
-                        KeyAction.SHIFT -> {
-                            vibrateLight()
-                            listener.onShiftClick()
-                        }
-                        KeyAction.CHAR -> {
-                            if (spec.longPressOutput != null) {
-                                val lpRunnable = Runnable {
-                                    longPressFired = true
-                                    vibrateMedium()
-                                    listener.onKeyChar(spec.longPressOutput, true)
-                                }
-                                activeLongPressRunnable = lpRunnable
-                                handler.postDelayed(lpRunnable, 380L)
-                            }
-                        }
-                        else -> Unit
+                        KeyAction.SPACE -> 13f
+                        KeyAction.MODE_SYMBOLS, KeyAction.MODE_SYMBOLS_PAGE, KeyAction.MODE_LANG -> 13f
+                        KeyAction.ENTER -> if (enterLabel.length > 1) 14f else 20f
+                        KeyAction.SHIFT, KeyAction.BACKSPACE -> 19f
+                        KeyAction.CHAR -> 20f
                     }
-                    true
+                )
+                if (spec.action == KeyAction.SHIFT) {
+                    holder.container.background = ContextCompat.getDrawable(
+                        context,
+                        if (isShifted) R.drawable.bg_key_shift_active else R.drawable.bg_key_special
+                    )
                 }
-
-                MotionEvent.ACTION_UP -> {
-                    v.isPressed = false
-                    cancelTimers()
-                    if (!longPressFired) {
-                        when (spec.action) {
-                            KeyAction.CHAR -> {
-                                vibrateLight()
-                                val out = if (shiftState != ShiftState.OFF) spec.shiftOutput else spec.output
-                                listener.onKeyChar(out, false)
-                            }
-                            KeyAction.SPACE -> {
-                                vibrateLight()
-                                listener.onSpace()
-                            }
-                            KeyAction.ENTER -> {
-                                vibrateLight()
-                                listener.onEnter()
-                            }
-                            KeyAction.MODE_LANG -> {
-                                vibrateLight()
-                                listener.onToggleLanguage()
-                            }
-                            KeyAction.MODE_SYMBOLS -> {
-                                vibrateLight()
-                                listener.onToggleSymbols()
-                            }
-                            KeyAction.MODE_SYMBOLS_PAGE -> {
-                                vibrateLight()
-                                listener.onToggleSymbolsPage()
-                            }
-                            KeyAction.SHIFT, KeyAction.BACKSPACE -> Unit
-                        }
-                    }
-                    true
-                }
-
-                MotionEvent.ACTION_CANCEL -> {
-                    v.isPressed = false
-                    cancelTimers()
-                    true
-                }
-
-                else -> false
             }
         }
-
-        return container
     }
+
+    /** One touch surface for the whole key area, instead of one listener per key. */
+    private inner class KeysSurface(context: Context) : LinearLayout(context) {
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val index = event.actionIndex
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                    val x = event.getX(index)
+                    val y = event.getY(index)
+                    tracker.down(event.getPointerId(index)) {
+                        currentGrid().hit(x, y, listener.jamoExpectation(), listener.composingText())
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> tracker.up(event.getPointerId(index))
+                MotionEvent.ACTION_CANCEL -> tracker.cancel()
+            }
+            return true
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            grid = null
+        }
+    }
+
+    private fun currentGrid(): KeyGrid = grid ?: KeyGrid(
+        rows = holders.map { row -> row.map { it.spec } },
+        left = keysContainer.paddingLeft.toFloat(),
+        top = keysContainer.paddingTop.toFloat(),
+        width = (keysContainer.width - keysContainer.paddingLeft - keysContainer.paddingRight).toFloat(),
+        rowPitch = (dp(if (Prefs.isLargeHeight(context)) 56 else 50) + 2 * dp(3)).toFloat(),
+        keyMargin = dp(2).toFloat()
+    ).also { grid = it }
+
+    // --- KeyPressTracker.Host ---
+
+    override fun onPressed(hit: KeyGrid.Hit) {
+        vibrateLight()
+        holderOf(hit)?.container?.isPressed = true
+    }
+
+    override fun onReleased(hit: KeyGrid.Hit) {
+        holderOf(hit)?.container?.isPressed = false
+    }
+
+    private fun holderOf(hit: KeyGrid.Hit): KeyHolder? =
+        holders.getOrNull(hit.row)?.getOrNull(hit.col)?.takeIf { it.spec === hit.key }
+
+    override fun onImmediate(key: KeySpec) {
+        if (key.action == KeyAction.SHIFT) listener.onShiftClick() else listener.onBackspace()
+    }
+
+    override fun onTap(key: KeySpec) {
+        when (key.action) {
+            KeyAction.CHAR ->
+                listener.onKeyChar(if (shiftState != ShiftState.OFF) key.shiftOutput else key.output, false)
+            KeyAction.SPACE -> listener.onSpace()
+            KeyAction.ENTER -> listener.onEnter()
+            KeyAction.MODE_LANG -> listener.onToggleLanguage()
+            KeyAction.MODE_SYMBOLS -> listener.onToggleSymbols()
+            KeyAction.MODE_SYMBOLS_PAGE -> listener.onToggleSymbolsPage()
+            KeyAction.SHIFT, KeyAction.BACKSPACE -> Unit
+        }
+    }
+
+    override fun onLongPress(key: KeySpec) {
+        vibrateMedium()
+        key.longPressOutput?.let { listener.onKeyChar(it, true) }
+    }
+
+    override fun startTimers(key: KeySpec) {
+        if (key.action == KeyAction.BACKSPACE) {
+            val repeat = object : Runnable {
+                override fun run() {
+                    vibrateLight()
+                    listener.onBackspace()
+                    handler.postDelayed(this, 60L)
+                }
+            }
+            activeRepeatRunnable = repeat
+            handler.postDelayed(repeat, 380L)
+        } else if (key.longPressOutput != null) {
+            val longPress = Runnable { tracker.longPressTimeout() }
+            activeLongPressRunnable = longPress
+            handler.postDelayed(longPress, LONG_PRESS_MS)
+        }
+    }
+
+    override fun stopTimers() = cancelTimers()
 
     private fun cancelTimers() {
         activeRepeatRunnable?.let { handler.removeCallbacks(it) }
@@ -615,6 +661,7 @@ class BaroKeyKeyboardView(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        tracker.cancel()
         cancelTimers()
     }
 
@@ -649,4 +696,9 @@ class BaroKeyKeyboardView(
             value.toFloat(),
             resources.displayMetrics
         ).toInt()
+
+    private companion object {
+        // A slightly slow tap must not turn into a number
+        const val LONG_PRESS_MS = 430L
+    }
 }

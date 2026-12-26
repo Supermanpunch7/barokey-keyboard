@@ -1,5 +1,6 @@
 package com.barokey.keyboard.ime
 
+import android.content.ClipDescription
 import android.content.Intent
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
@@ -8,12 +9,21 @@ import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputConnection
+import androidx.core.content.FileProvider
+import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.core.view.inputmethod.InputConnectionCompat
+import androidx.core.view.inputmethod.InputContentInfoCompat
 import com.barokey.keyboard.BuildConfig
 import com.barokey.keyboard.MainActivity
 import com.barokey.keyboard.R
 import com.barokey.keyboard.ai.CorrectionResult
 import com.barokey.keyboard.ai.GeminiCorrector
+import com.barokey.keyboard.ai.LocalTypoCorrector
 import com.barokey.keyboard.ai.TextSegmenter
+import com.barokey.keyboard.capture.CapturePermissionActivity
+import com.barokey.keyboard.capture.CaptureSession
 import com.barokey.keyboard.data.Prefs
 import com.barokey.keyboard.data.TriggerMode
 import com.barokey.keyboard.update.UpdateCheckResult
@@ -24,6 +34,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.text.BreakIterator
 
 /**
  * BaroKey Android InputMethodService.
@@ -46,7 +57,19 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
 
     private var isSensitiveField: Boolean = false
     private var activeCorrectionJob: Job? = null
-    private var pendingDebounceRunnable: Runnable? = null
+    private var wordRunnable: Runnable? = null
+    private var pauseRunnable: Runnable? = null
+
+    /** WORD: a word was just finished. PAUSE: typing stopped. MANUAL: the toolbar button. */
+    private enum class Trigger { WORD, PAUSE, MANUAL }
+
+    // Asked for while a correction was running; runs as soon as that one is done
+    private var queuedTrigger: Trigger? = null
+    private var autoBlockedUntilMs: Long = 0L
+
+    // Text the user restored with undo: automatic correction leaves it alone
+    private var restoredText: String = ""
+    private var keysSinceUndoOffer: Int = 0
 
     // Prevents re-correcting the exact same segment repeatedly
     private var lastCheckedSegment: String = ""
@@ -70,7 +93,9 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
         cancelPendingCorrection()
         lastCheckedSegment = ""
         clearUndo()
+        if (!restarting) restoredText = ""
         isSensitiveField = isPasswordOrSensitive(attribute)
+        deliverPendingCapture()
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -84,10 +109,12 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
         syncUiState(resolveEnterLabel(info))
         refreshIdleBanner()
         maybeCheckForUpdatesInBackground()
+        deliverPendingCapture()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        keyboardView?.cancelTouches()
         commitComposingInternal()
         cancelPendingCorrection()
     }
@@ -103,10 +130,34 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
         super.onUpdateSelection(
             oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd
         )
-        // If the user manually tapped elsewhere in the text field, finalize composing cleanly
-        if (automata.isComposing && (newSelStart != candidatesEnd || newSelEnd != candidatesEnd)) {
-            automata.reset()
-            currentInputConnection?.finishComposingText()
+        if (!automata.isComposing) return
+        if (ComposingGuard.isConsistent(newSelStart, newSelEnd, candidatesEnd)) return
+
+        val ic = currentInputConnection ?: return
+        val composing = automata.currentComposingText()
+        val request = ExtractedTextRequest().apply {
+            hintMaxChars = 64
+            hintMaxLines = 1
+        }
+        val actualCursor = ic.getExtractedText(request, 0)
+            ?.takeIf { it.selectionEnd >= 0 }
+            ?.let { it.startOffset + it.selectionEnd }
+        val action = ComposingGuard.decide(
+            composing = composing,
+            newSelStart = newSelStart,
+            newSelEnd = newSelEnd,
+            candidatesEnd = candidatesEnd,
+            actualCursor = actualCursor,
+            textBeforeCursor = ic.getTextBeforeCursor(composing.length, 0)?.toString()
+        )
+        when (action) {
+            ComposingGuard.Action.KEEP -> Unit
+            ComposingGuard.Action.REATTACH ->
+                ic.setComposingRegion(newSelEnd - composing.length, newSelEnd)
+            ComposingGuard.Action.FINISH -> {
+                automata.reset()
+                ic.finishComposingText()
+            }
         }
     }
 
@@ -120,7 +171,7 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
 
     override fun onKeyChar(text: String, isLongPress: Boolean) {
         val ic = currentInputConnection ?: return
-        clearUndo()
+        noteTypedKey()
 
         if (!isLongPress && currentMode == KeyboardMode.KOREAN && text.length == 1 && HangulAutomata.isHangulJamo(text[0])) {
             val result = automata.inputJamo(text[0])
@@ -148,9 +199,11 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
 
         val isPunct = text.length == 1 && text[0] in charArrayOf('.', '?', '!', ',')
         if (isPunct) {
-            scheduleAutoCorrection(immediate = true, triggeredBySpace = false)
+            schedulePauseCorrection()
+            scheduleWordCorrection(delayMs = 80L)
+            applyLocalFix(text)
         } else {
-            schedulePauseAutoCorrection()
+            schedulePauseCorrection()
         }
     }
 
@@ -191,15 +244,28 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
         if (!selected.isNullOrEmpty()) {
             ic.commitText("", 1)
         } else {
-            val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
-            val deleteCount = if (before.length == 2 && Character.isSurrogatePair(before[0], before[1])) 2 else 1
-            ic.deleteSurroundingText(deleteCount, 0)
+            val before = ic.getTextBeforeCursor(32, 0)?.toString().orEmpty()
+            if (before.isEmpty()) {
+                // Terminals and some web fields expose no text but do handle the key itself
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            } else {
+                ic.deleteSurroundingText(lastCharacterLength(before), 0)
+            }
         }
+    }
+
+    /** Length of the last visible character, so a combined emoji disappears in one press. */
+    private fun lastCharacterLength(text: String): Int {
+        val iterator = BreakIterator.getCharacterInstance()
+        iterator.setText(text)
+        val end = iterator.last()
+        val start = iterator.previous()
+        return if (start == BreakIterator.DONE) 1 else end - start
     }
 
     override fun onSpace() {
         val ic = currentInputConnection ?: return
-        clearUndo()
+        noteTypedKey()
         ic.beginBatchEdit()
         commitComposingInternal()
         ic.commitText(" ", 1)
@@ -210,7 +276,11 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
             syncUiState()
         }
 
-        scheduleAutoCorrection(immediate = false, triggeredBySpace = true)
+        schedulePauseCorrection()
+        if (Prefs.getTriggerMode(this) == TriggerMode.SPACE_AND_PAUSE) {
+            scheduleWordCorrection(delayMs = 180L)
+            applyLocalFix(" ")
+        }
     }
 
     override fun onEnter() {
@@ -286,40 +356,20 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
             onOpenSettingsClick()
             return
         }
-        commitComposingInternal()
         cancelPendingCorrection()
-        lastCheckedSegment = "" // Force re-check
-        runAiCorrection(forceManual = true)
+        requestCorrection(Trigger.MANUAL)
     }
 
     override fun onUndoClick() {
         val entry = lastUndoEntry ?: return
-        val ic = currentInputConnection ?: return
-
-        val composingBackup = if (automata.isComposing) automata.currentComposingText() else ""
-        ic.beginBatchEdit()
-        if (composingBackup.isNotEmpty()) {
-            ic.setComposingText("", 1)
-        }
-        val before = ic.getTextBeforeCursor(entry.replaced.length + 10, 0)?.toString().orEmpty()
-        var undone = false
-        if (before.endsWith(entry.replaced)) {
-            ic.deleteSurroundingText(entry.replaced.length, 0)
-            ic.commitText(entry.original, 1)
-            undone = true
-        }
-        if (composingBackup.isNotEmpty()) {
-            ic.setComposingText(composingBackup, 1)
-        }
-        ic.endBatchEdit()
-
+        cancelPendingCorrection()
+        val undone = replaceBeforeCursor(entry.replaced, entry.original) != null
+        clearUndo()
         if (undone) {
-            // Remember original so auto-correct doesn't immediately re-overwrite user's undo
-            lastCheckedSegment = entry.original.trim()
-            clearUndo()
+            restoredText = entry.original.trim()
             keyboardView?.showStatus("↩ 원문으로 되돌렸습니다", R.color.kb_key_hint)
         } else {
-            clearUndo()
+            keyboardView?.showStatus("그 사이 글이 바뀌어 되돌릴 수 없습니다", R.color.kb_key_hint)
         }
     }
 
@@ -376,176 +426,260 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
 
     // --- Real-time Auto-Correction Pipeline ---
 
-    private fun scheduleAutoCorrection(immediate: Boolean, triggeredBySpace: Boolean) {
-        if (isSensitiveField) return
-        if (!Prefs.isAutoCorrectEnabled(this)) return
+    private fun isAutoCorrectionAllowed(): Boolean =
+        !isSensitiveField &&
+            Prefs.isAutoCorrectEnabled(this) &&
+            Prefs.getTriggerMode(this) != TriggerMode.MANUAL_ONLY
 
-        val triggerMode = Prefs.getTriggerMode(this)
-        if (triggerMode == TriggerMode.MANUAL_ONLY) return
-        if (triggeredBySpace && triggerMode == TriggerMode.PUNCTUATION_AND_PAUSE) {
-            schedulePauseAutoCorrection()
-            return
-        }
-
+    private fun scheduleWordCorrection(delayMs: Long) {
+        if (!isAutoCorrectionAllowed()) return
         if (Prefs.getApiKey(this).isBlank()) {
             refreshIdleBanner()
             return
         }
-
-        pendingDebounceRunnable?.let { mainHandler.removeCallbacks(it) }
-        val delayMs = if (immediate) 80L else 180L
-        val runnable = Runnable { runAiCorrection(forceManual = false) }
-        pendingDebounceRunnable = runnable
-        mainHandler.postDelayed(runnable, delayMs)
+        // Kept apart from the pause timer: the next letter must not cancel it
+        wordRunnable?.let { mainHandler.removeCallbacks(it) }
+        wordRunnable = Runnable { requestCorrection(Trigger.WORD) }.also { mainHandler.postDelayed(it, delayMs) }
     }
 
-    private fun schedulePauseAutoCorrection() {
-        if (isSensitiveField) return
-        if (!Prefs.isAutoCorrectEnabled(this)) return
-        if (Prefs.getTriggerMode(this) == TriggerMode.MANUAL_ONLY) return
-        if (Prefs.getApiKey(this).isBlank()) return
-
-        pendingDebounceRunnable?.let { mainHandler.removeCallbacks(it) }
-        val pauseMs = Prefs.getPauseDelayMs(this)
-        val runnable = Runnable {
-            // On typing pause, commit any open Hangul syllable before checking the full sentence
-            commitComposingInternal()
-            runAiCorrection(forceManual = false)
-        }
-        pendingDebounceRunnable = runnable
-        mainHandler.postDelayed(runnable, pauseMs)
+    private fun schedulePauseCorrection() {
+        // Typing goes on, so a queued check may only look at finished words
+        if (queuedTrigger == Trigger.PAUSE) queuedTrigger = Trigger.WORD
+        pauseRunnable?.let { mainHandler.removeCallbacks(it) }
+        pauseRunnable = null
+        if (!isAutoCorrectionAllowed() || Prefs.getApiKey(this).isBlank()) return
+        pauseRunnable = Runnable { requestCorrection(Trigger.PAUSE) }
+            .also { mainHandler.postDelayed(it, Prefs.getPauseDelayMs(this)) }
     }
 
-    private fun runAiCorrection(forceManual: Boolean) {
-        if (currentInputConnection == null) return
+    /** Certain misspellings are fixed on the spot, without the network. */
+    private fun applyLocalFix(terminator: String) {
+        if (!isAutoCorrectionAllowed()) return
+        val before = currentInputConnection?.getTextBeforeCursor(40, 0)?.toString() ?: return
+        if (!before.endsWith(terminator)) return
+        val word = before.dropLast(terminator.length).takeLastWhile { !it.isWhitespace() }
+        if (word.isEmpty() || restoredText.endsWith(word)) return
+        val fixed = LocalTypoCorrector.fix(word) ?: return
+        val plan = replaceBeforeCursor(word + terminator, fixed + terminator) ?: return
+        offerUndo(plan)
+        keyboardView?.showStatus("✓ $word → $fixed", R.color.kb_success)
+    }
+
+    private fun requestCorrection(trigger: Trigger) {
+        val ic = currentInputConnection ?: return
+        val isManual = trigger == Trigger.MANUAL
         val apiKey = Prefs.getApiKey(this)
         if (apiKey.isBlank()) {
             refreshIdleBanner()
             return
         }
-
-        // Snapshot committed text before cursor (do not include active composing jamo)
-        val rawBefore = readCommittedTextBeforeCursor(220)
-        val targetSegment = TextSegmenter.extractActiveSegment(rawBefore) ?: run {
-            if (forceManual) {
-                keyboardView?.showStatus("교정할 문장이 없습니다", R.color.kb_key_hint)
+        if (!isManual) {
+            if (System.currentTimeMillis() < autoBlockedUntilMs) return
+            if (activeCorrectionJob?.isActive == true) {
+                queuedTrigger = trigger
+                return
             }
-            return
+            // Editing in the middle of a word: its other half is behind the cursor
+            if (ic.getTextAfterCursor(1, 0)?.firstOrNull()?.isLetterOrDigit() == true) return
+            if (!ic.getSelectedText(0).isNullOrEmpty()) return
         }
 
-        if (!forceManual && targetSegment.trim() == lastCheckedSegment) {
+        // The open syllable stays open: closing it here would split the next keystroke off
+        val composing = automata.currentComposingText()
+        val raw = ic.getTextBeforeCursor(220, 0)?.toString().orEmpty()
+        val source = when {
+            trigger == Trigger.WORD -> TextSegmenter.dropUnfinishedWord(raw.removeSuffix(composing))
+            trigger == Trigger.PAUSE && TextSegmenter.endsMidSyllable(raw) ->
+                TextSegmenter.dropUnfinishedWord(raw)
+            else -> raw
+        }
+        var target = TextSegmenter.extractActiveSegment(source)
+        if (!isManual && target != null) {
+            target = TextSegmenter.extractActiveSegment(TextSegmenter.skipRestored(target, restoredText))
+        }
+        if (target == null) {
+            if (isManual) keyboardView?.showStatus("교정할 문장이 없습니다", R.color.kb_key_hint)
             return
         }
+        if (!isManual && target.trim() == lastCheckedSegment) return
 
-        lastCheckedSegment = targetSegment.trim()
-        activeCorrectionJob?.cancel()
-
-        val model = Prefs.getModel(this)
-        val style = Prefs.getCorrectionStyle(this)
-
+        lastCheckedSegment = target.trim()
         keyboardView?.showStatus("✨ AI 교정 중...", R.color.kb_accent)
 
         activeCorrectionJob = serviceScope.launch {
             val result = corrector.correct(
                 apiKey = apiKey,
-                model = model,
-                inputText = targetSegment,
-                style = style
+                model = Prefs.getModel(this@BaroKeyInputMethodService),
+                inputText = target,
+                style = Prefs.getCorrectionStyle(this@BaroKeyInputMethodService)
             )
+            activeCorrectionJob = null
+            handleResult(target, result, isManual)
+            queuedTrigger?.let {
+                queuedTrigger = null
+                requestCorrection(it)
+            }
+        }
+    }
 
-            when (result) {
-                is CorrectionResult.Corrected -> {
-                    val applied = applySafeReplacement(targetSegment, result.text)
-                    if (applied) {
-                        lastCheckedSegment = result.text.trim()
-                        keyboardView?.showStatus(
-                            "✓ 자동 교정됨 (${result.latencyMs}ms)",
-                            R.color.kb_success
-                        )
-                    } else {
-                        refreshIdleBanner()
-                    }
+    private fun handleResult(target: String, result: CorrectionResult, isManual: Boolean) {
+        when (result) {
+            is CorrectionResult.Corrected -> {
+                val plan = replaceBeforeCursor(target, result.text)
+                if (plan != null) {
+                    lastCheckedSegment = result.text.trim()
+                    offerUndo(plan)
+                    keyboardView?.showStatus("✓ 자동 교정됨 (${result.latencyMs}ms)", R.color.kb_success)
+                } else {
+                    lastCheckedSegment = ""
+                    refreshIdleBanner()
                 }
-                is CorrectionResult.Unchanged -> {
-                    if (forceManual) {
-                        keyboardView?.showStatus("✓ 고칠 오타가 없습니다 (${result.latencyMs}ms)", R.color.kb_success)
-                    } else {
-                        refreshIdleBanner()
-                    }
+            }
+            is CorrectionResult.Unchanged -> {
+                if (isManual) {
+                    keyboardView?.showStatus("✓ 고칠 오타가 없습니다 (${result.latencyMs}ms)", R.color.kb_success)
+                } else {
+                    refreshIdleBanner()
                 }
-                is CorrectionResult.Error -> {
-                    keyboardView?.showStatus("⚠ ${result.message}", R.color.kb_error)
+            }
+            is CorrectionResult.Error -> {
+                lastCheckedSegment = "" // Try the same text again later
+                val waitMs = when (result.httpCode) {
+                    429 -> 30_000L
+                    401, 403 -> 60_000L
+                    else -> 5_000L
                 }
+                autoBlockedUntilMs = System.currentTimeMillis() + waitMs
+                keyboardView?.showStatus("⚠ ${result.message}", R.color.kb_error)
             }
         }
     }
 
     /**
-     * Atomically replaces [originalTarget] with [correctedTarget] even if the user kept typing
-     * new characters or is mid-syllable composing while Gemini was responding.
+     * Replaces [from] right before the cursor with [to], even if more was typed after it in the
+     * meantime. A syllable being composed stays open. Returns null if the text no longer matches.
      */
-    private fun applySafeReplacement(originalTarget: String, correctedTarget: String): Boolean {
-        val ic = currentInputConnection ?: return false
-        val composingBackup = if (automata.isComposing) automata.currentComposingText() else ""
+    private fun replaceBeforeCursor(from: String, to: String): TextSegmenter.ReplacementPlan? {
+        val ic = currentInputConnection ?: return null
+        if (!ic.getSelectedText(0).isNullOrEmpty()) return null
+        val composing = automata.currentComposingText()
+        val raw = ic.getTextBeforeCursor(from.length + 64, 0)?.toString() ?: return null
 
+        if (composing.isNotEmpty() && raw.endsWith(from) && from.endsWith(composing) && to.isNotEmpty()) {
+            ic.beginBatchEdit()
+            try {
+                ic.setComposingText("", 1)
+                val staysOpen = automata.load(to.last())
+                swapTail(ic, from.dropLast(composing.length), if (staysOpen) to.dropLast(1) else to)
+                if (staysOpen) ic.setComposingText(to.takeLast(1), 1) else ic.finishComposingText()
+            } finally {
+                ic.endBatchEdit()
+            }
+            return TextSegmenter.ReplacementPlan(from.length, to, from, to)
+        }
+
+        val committed = raw.removeSuffix(composing)
+        val plan = TextSegmenter.computeSafeReplacement(committed, from, to) ?: return null
         ic.beginBatchEdit()
         try {
-            if (composingBackup.isNotEmpty()) {
-                ic.setComposingText("", 1)
-            }
-
-            val currentBefore = ic.getTextBeforeCursor(originalTarget.length + 48, 0)?.toString().orEmpty()
-            val plan = TextSegmenter.computeSafeReplacement(
-                currentBeforeCursor = currentBefore,
-                originalTarget = originalTarget,
-                correctedTarget = correctedTarget
-            )
-
-            val applied = if (plan != null) {
-                ic.deleteSurroundingText(plan.deleteLength, 0)
-                ic.commitText(plan.replacementText, 1)
-                lastUndoEntry = UndoEntry(original = plan.originalTarget, replaced = plan.correctedTarget)
-                keyboardView?.setUndoVisible(true)
-                true
-            } else {
-                false
-            }
-
-            if (composingBackup.isNotEmpty()) {
-                ic.setComposingText(composingBackup, 1)
-            }
-            return applied
+            if (composing.isNotEmpty()) ic.setComposingText("", 1)
+            swapTail(ic, committed.takeLast(plan.deleteLength), plan.replacementText)
+            if (composing.isNotEmpty()) ic.setComposingText(composing, 1)
         } finally {
             ic.endBatchEdit()
         }
+        return plan
     }
 
-    /**
-     * Reads committed text before cursor excluding the currently composing Hangul syllable.
-     */
-    private fun readCommittedTextBeforeCursor(maxChars: Int): String {
-        val ic = currentInputConnection ?: return ""
-        val composing = if (automata.isComposing) automata.currentComposingText() else ""
-        val raw = ic.getTextBeforeCursor(maxChars + composing.length, 0)?.toString().orEmpty()
-        return if (composing.isNotEmpty() && raw.endsWith(composing)) {
-            raw.dropLast(composing.length)
-        } else {
-            raw
-        }
+    /** Touches only the part that differs, which avoids flicker in long sentences. */
+    private fun swapTail(ic: InputConnection, old: String, new: String) {
+        val keep = TextSegmenter.commonPrefixLength(old, new)
+        if (old.length > keep) ic.deleteSurroundingText(old.length - keep, 0)
+        if (new.length > keep) ic.commitText(new.substring(keep), 1)
     }
 
+    /** The syllable is already in the editor, so it only needs to be closed, not typed again. */
     private fun commitComposingInternal() {
-        val flushed = automata.flush()
-        if (flushed.isNotEmpty()) {
-            currentInputConnection?.commitText(flushed, 1)
-        }
+        if (!automata.isComposing) return
+        automata.reset()
+        currentInputConnection?.finishComposingText()
     }
 
     private fun cancelPendingCorrection() {
-        pendingDebounceRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingDebounceRunnable = null
-        activeCorrectionJob?.cancel()
+        wordRunnable?.let { mainHandler.removeCallbacks(it) }
+        wordRunnable = null
+        pauseRunnable?.let { mainHandler.removeCallbacks(it) }
+        pauseRunnable = null
+        queuedTrigger = null
+        val running = activeCorrectionJob
         activeCorrectionJob = null
+        if (running?.isActive == true) {
+            running.cancel()
+            lastCheckedSegment = ""
+            refreshIdleBanner()
+        }
+    }
+
+    // --- Screen capture ---
+
+    override fun jamoExpectation(): JamoExpectation =
+        if (currentMode == KeyboardMode.KOREAN) automata.expectation() else JamoExpectation.NONE
+
+    override fun composingText(): String = automata.currentComposingText()
+
+    override fun onCaptureClick() {
+        if (isSensitiveField) {
+            keyboardView?.showStatus("🔒 이 입력칸에는 캡처를 첨부할 수 없습니다", R.color.kb_warn)
+            return
+        }
+        val info = currentInputEditorInfo
+        cancelPendingCorrection()
+        commitComposingInternal()
+        CaptureSession.begin(info?.packageName, contentMimeTypes(info))
+        startActivity(
+            Intent(this, CapturePermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    private fun contentMimeTypes(info: EditorInfo?): List<String> =
+        if (info == null) emptyList() else EditorInfoCompat.getContentMimeTypes(info).toList()
+
+    /** Puts a finished sketch into the chat it was started from once its field is focused again. */
+    private fun deliverPendingCapture() {
+        mainHandler.removeCallbacks(deliverRunnable)
+        mainHandler.postDelayed(deliverRunnable, 350L)
+    }
+
+    private val deliverRunnable = Runnable {
+        val info = currentInputEditorInfo ?: return@Runnable
+        val ic = currentInputConnection ?: return@Runnable
+        val item = CaptureSession.takePendingFor(info.packageName, contentMimeTypes(info)) ?: return@Runnable
+        val attached = try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", item.file)
+            val content = InputContentInfoCompat(uri, ClipDescription("바로키 캡처", arrayOf(item.mime)), null)
+            InputConnectionCompat.commitContent(
+                ic, info, content, InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null
+            )
+        } catch (_: Exception) {
+            false
+        }
+        if (attached) {
+            keyboardView?.showStatus("✓ 캡처를 첨부했습니다", R.color.kb_success)
+        } else {
+            CaptureSession.setPending(item.file, item.mime)
+            keyboardView?.showStatus("⚠ 첨부 실패 · 입력창을 다시 눌러주세요", R.color.kb_error)
+        }
+    }
+
+    private fun offerUndo(plan: TextSegmenter.ReplacementPlan) {
+        lastUndoEntry = UndoEntry(original = plan.originalTarget, replaced = plan.correctedTarget)
+        keysSinceUndoOffer = 0
+        keyboardView?.setUndoVisible(true)
+    }
+
+    /** Undo stays available for a while after typing goes on. */
+    private fun noteTypedKey() {
+        if (lastUndoEntry != null && ++keysSinceUndoOffer > UNDO_KEEP_KEYS) clearUndo()
     }
 
     private fun clearUndo() {
@@ -633,5 +767,9 @@ class BaroKeyInputMethodService : InputMethodService(), KeyboardListener {
                 variation == InputType.TYPE_TEXT_VARIATION_URI
         }
         return false
+    }
+
+    private companion object {
+        const val UNDO_KEEP_KEYS = 24
     }
 }
