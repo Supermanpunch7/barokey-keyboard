@@ -26,6 +26,30 @@ class HangulAutomata {
         return code.toChar().toString()
     }
 
+    /** Which kind of jamo naturally follows the current state. */
+    fun expectation(): JamoExpectation = when {
+        cho == -1 -> JamoExpectation.NONE
+        jung == -1 -> JamoExpectation.VOWEL
+        jong == 0 && !canExtendVowel() -> JamoExpectation.CONSONANT
+        else -> JamoExpectation.NONE
+    }
+
+    private fun canExtendVowel(): Boolean = COMPOUND_JUNG.keys.any { it.first == jung }
+
+    /**
+     * Continues composing from a finished syllable. Returns false (and stays empty)
+     * if [syllable] is not a precomposed Hangul syllable.
+     */
+    fun load(syllable: Char): Boolean {
+        reset()
+        val index = syllable.code - HANGUL_BASE
+        if (index !in 0 until 11172) return false
+        cho = index / 588
+        jung = index % 588 / 28
+        jong = index % 28
+        return true
+    }
+
     /**
      * Resets internal state and returns any syllable that was being composed.
      */
@@ -245,6 +269,8 @@ class HangulAutomata {
             15 to Pair(8, 'ㅎ'),
             18 to Pair(17, 'ㅅ')
         )
+
+        fun isVowel(c: Char): Boolean = JUNGSEONG.indexOf(c) != -1
 
         fun isHangulJamo(c: Char): Boolean =
             CHOSEONG.indexOf(c) != -1 || JUNGSEONG.indexOf(c) != -1

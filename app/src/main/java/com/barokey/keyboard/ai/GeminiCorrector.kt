@@ -2,6 +2,7 @@ package com.barokey.keyboard.ai
 
 import com.barokey.keyboard.data.CorrectionStyle
 import com.barokey.keyboard.data.Prefs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -9,7 +10,9 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 
 sealed class CorrectionResult {
     data class Corrected(val text: String, val latencyMs: Long) : CorrectionResult()
@@ -63,8 +66,14 @@ class GeminiCorrector {
             } else {
                 CorrectionResult.Unchanged(elapsed)
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: UnknownHostException) {
+            CorrectionResult.Error("인터넷 연결을 확인해주세요")
+        } catch (e: SocketTimeoutException) {
+            CorrectionResult.Error("응답이 늦어 교정을 건너뛰었습니다")
         } catch (e: Exception) {
-            CorrectionResult.Error(e.message ?: "네트워크 오류")
+            CorrectionResult.Error("네트워크 오류로 교정하지 못했습니다")
         }
     }
 
@@ -101,7 +110,9 @@ class GeminiCorrector {
 4. 따옴표, 마크다운, 접두어("교정:")를 절대 붙이지 마세요.
 5. 고유명사, 영문 코드/식별자, 숫자, URL은 임의로 바꾸지 마세요.
 6. 문장이 아직 작성 중인 미완성 구절이어도 문장 끝을 임의로 지어내지 말고 입력된 부분까지만 교정하세요.
-7. 단독 자음/모음(단자음·단모음, 예: 음성ㅇㄹ, ㅜ, ㄱㅏ)은 절대 그대로 남기지 마세요. 문맥에 맞는 완성 음절이나 단어로 합쳐서 고치세요. 예: "또 음성ㅇㄹ 못불러와 ㅜ 수정해" → "또 음성을 못 불러와 ㅠㅠ 수정해". 단, ㅋㅋㅋ·ㅎㅎ·ㅠㅠ·ㅜㅜ처럼 반복되는 의도적인 이모티콘 자모는 그대로 유지하세요.
+7. 단독 자음/모음(단자음·단모음, 예: 음성ㅇㄹ, ㅜ, ㄱㅏ)은 절대 그대로 남기지 마세요. 문맥에 맞는 완성 음절이나 단어로 합쳐서 고치세요. 예: "또 음성ㅇㄹ 못불러와 ㅜ 수정해" → "또 음성을 못 불러와 ㅠㅠ 수정해". 단, ㅋㅋㅋ·ㅎㅎ·ㅠㅠ·ㅜㅜ 같은 이모티콘 자모와 ㅇㅇ·ㄱㅅ·ㅇㅋ·ㄴㄴ처럼 홀로 쓰인 초성 줄임말은 그대로 유지하세요.
+8. 오타는 두벌식 자판에서 바로 옆 키를 누른 경우(예: ㅓ↔ㅏ, ㅐ↔ㅔ, ㄴ↔ㅇ), 쌍자음/받침 누락, 글자 순서 바뀜을 먼저 의심해 가장 적게 고치는 쪽을 택하세요. 이미 올바른 단어를 비슷한 뜻의 다른 단어로 바꾸지 마세요.
+9. 확신이 없으면 고치지 말고 그대로 두세요. 사람 이름, 상호, 신조어, 사투리는 오타로 보지 마세요.
         """.trimIndent()
     }
 

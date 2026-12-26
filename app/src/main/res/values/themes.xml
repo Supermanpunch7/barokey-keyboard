@@ -13,4 +13,6 @@
         <item name="android:statusBarColor">@color/app_bg</item>
         <item name="android:navigationBarColor">@color/app_bg</item>
     </style>
+
+    <style name="Theme.BaroKey.Transparent" parent="android:Theme.Translucent.NoTitleBar" />
 </resources>

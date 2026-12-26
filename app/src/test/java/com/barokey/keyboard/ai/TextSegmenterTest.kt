@@ -101,4 +101,31 @@ class TextSegmenterTest {
         )
         assertNull(aborted)
     }
+
+    @Test
+    fun testIntentionalJamoIsKept() {
+        for (t in listOf("웃겨 ㅋ", "웃겨ㅎ", "ㅇㅇ 알겠어", "ㄱㅅ", "ㅋㅋㅎㅎ", "슬퍼 ㅠㅜ", "ㅋㅋㅋㅠㅠ")) {
+            assertEquals(false, TextSegmenter.hasStrayJamo(t))
+            assertEquals(t, TextSegmenter.repairStrayJamo(t))
+        }
+        assertEquals("한다", TextSegmenter.repairStrayJamo("하ㄴ다"))
+    }
+
+    @Test
+    fun testRewritesAndChangedNumbersAreRejected() {
+        assertNull(TextSegmenter.sanitizeCorrection("내일 3시에 만나", "내일 4시에 만나"))
+        assertNull(TextSegmenter.sanitizeCorrection("오늘 저녁 뭐 먹을까", "김치찌개를 추천해 드릴게요"))
+        assertEquals("오늘 날씨가 좋아", TextSegmenter.sanitizeCorrection("오늘날시가 조아", "오늘 날씨가 좋아"))
+    }
+
+    @Test
+    fun testUnfinishedWordAndRestoredText() {
+        assertEquals("오늘 날씨가 ", TextSegmenter.dropUnfinishedWord("오늘 날씨가 조"))
+        assertEquals("좋아.", TextSegmenter.dropUnfinishedWord("좋아."))
+        assertEquals("", TextSegmenter.dropUnfinishedWord("안녕"))
+        assertEquals(true, TextSegmenter.endsMidSyllable("오늘 ㄴ"))
+        assertEquals(false, TextSegmenter.endsMidSyllable("오늘 ㅋㅋ"))
+        assertEquals(" 다음", TextSegmenter.skipRestored("원래대로 다음", "원래대로"))
+        assertEquals(0, TextSegmenter.commonPrefixLength("\uD83D\uDE00", "\uD83D\uDE01"))
+    }
 }
