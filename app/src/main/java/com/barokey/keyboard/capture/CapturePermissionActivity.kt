@@ -1,7 +1,9 @@
 package com.barokey.keyboard.capture
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +19,25 @@ class CapturePermissionActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState != null) return
+        // Asked once: the notification is only the backup way to open a finished capture
+        val prefs = getSharedPreferences("barokey_capture", MODE_PRIVATE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("notification_asked", false)
+        ) {
+            prefs.edit().putBoolean("notification_asked", true).apply()
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+        } else {
+            openCaptureDialog()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_NOTIFICATIONS) openCaptureDialog()
+    }
+
+    private fun openCaptureDialog() {
         val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             "'앱 하나'를 선택하고 캡처할 앱을 누르세요"
         } else {
@@ -50,5 +71,6 @@ class CapturePermissionActivity : Activity() {
 
     private companion object {
         const val REQUEST_CAPTURE = 41
+        const val REQUEST_NOTIFICATIONS = 42
     }
 }
