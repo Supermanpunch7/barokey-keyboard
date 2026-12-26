@@ -667,12 +667,12 @@ class BaroKeyKeyboardView(
 
     private fun vibrateLight() {
         if (!Prefs.isHapticEnabled(context)) return
-        vibrateMs(10L, 60)
+        vibrateMs(18L, 160)
     }
 
     private fun vibrateMedium() {
         if (!Prefs.isHapticEnabled(context)) return
-        vibrateMs(22L, 120)
+        vibrateMs(32L, 230)
     }
 
     @Suppress("DEPRECATION")
