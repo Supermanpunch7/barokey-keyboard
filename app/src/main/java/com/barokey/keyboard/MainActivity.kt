@@ -27,6 +27,7 @@ import com.barokey.keyboard.ai.GeminiCorrector
 import com.barokey.keyboard.data.CorrectionStyle
 import com.barokey.keyboard.data.Prefs
 import com.barokey.keyboard.data.TriggerMode
+import com.barokey.keyboard.reply.ReplyStore
 import com.barokey.keyboard.update.AppUpdateInfo
 import com.barokey.keyboard.update.UpdateCheckResult
 import com.barokey.keyboard.update.UpdateChecker
@@ -495,6 +496,17 @@ class MainActivity : AppCompatActivity() {
         swLargeHeight.isChecked = Prefs.isLargeHeight(this)
         swLargeHeight.setOnCheckedChangeListener { _, isChecked ->
             Prefs.setLargeHeight(this, isChecked)
+        }
+
+        val swReplies = findViewById<SwitchCompat>(R.id.swReplySuggestions)
+        applyBlueSwitchTint(swReplies)
+        swReplies.isChecked = Prefs.isReplySuggestionsEnabled(this)
+        swReplies.setOnCheckedChangeListener { _, isChecked ->
+            Prefs.setReplySuggestionsEnabled(this, isChecked)
+        }
+        findViewById<View>(R.id.btnClearReplies).setOnClickListener {
+            ReplyStore.clear(this)
+            Toast.makeText(this, "학습한 답변을 모두 지웠습니다", Toast.LENGTH_SHORT).show()
         }
     }
 
